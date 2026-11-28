@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from pathlib import Path
+import logging.handlers  # noqa: F401 — RotatingFileHandler uchun
 import os
 from dotenv import load_dotenv
 
@@ -102,13 +103,26 @@ def _env_flag(name, default):
     return str(raw).strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
-# `SecurityCookie` faqat HTTPS orqali yuboriladi. Railway HTTPS beradi, lekin
-# lokalda `DEBUG=False` bilan daphne/runserver'ni http://127.0.0.1'da sinab
-# ko'rish kerak bo'ladi — u yerda brauzer Secure cookie'ni saqlamaydi va login
-# "ishlamayotgandek" ko'rinadi. Shuning uchun env orqali boshqariladi:
-#   COOKIE_SECURE=True   -> har doim Secure (tavsiya, prod)
-#   COOKIE_SECURE=False  -> hech qachon (lokal http sinov)
-SESSION_COOKIE_SECURE = _env_flag('COOKIE_SECURE', not DEBUG)
+# `Secure` cookie faqat HTTPS orqali yuboriladi. MUHIM muammo:
+# avvalgi sukut `not DEBUG` edi — ya'ni `DEBUG=0` bilan lokal http://127.0.0.1
+# serverda brauzer CSRF/session cookie'ni SAQLAMAYDI va har bir POST (login,
+# dars yaratish, test yuborish) 403 CSRF bilan yiqiladi. Bu "login ishlamaydi"
+# muammosining ildiz sababi edi.
+#
+# Endi avtomatik aniqlash:
+#   • `CSRF_TRUSTED_ORIGINS`/server URL HTTPS bo'lsa -> Secure (Railway'da toqgri)
+#   • lokal http'da -> Secure YO'Q (cookie ishlaydi, login ochiladi)
+#   • env `COOKIE_SECURE=True/False` bilan MAJBURAN bekitish mumkin.
+_used_https = (
+    os.getenv('HTTPS_ONLY', '').lower() in {'1', 'true', 'yes', 'on'}
+    or str(os.getenv('RAILWAY_PUBLIC_DOMAIN', '')).startswith('https')
+    or os.getenv('SECURE_PROXY_SSL_HEADER', '') != '' and not DEBUG
+)
+if _env_flag('COOKIE_SECURE_SET', False):
+    SESSION_COOKIE_SECURE = _env_flag('COOKIE_SECURE', _used_https)
+else:
+    # Sukut: HTTPS ishlatilsa Secure, lokal http'da yo'q.
+    SESSION_COOKIE_SECURE = _used_https if not DEBUG else False
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 CSRF_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_SAMESITE = 'Lax'
@@ -145,7 +159,10 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',
+    # WhiteNoise: statik fayllarni siqib beradi. `core.middleware` varianti
+    # ASGI (daphne) rejimida "must consume synchronous iterators"
+    # ogohlantirishini chiqarmaydi — loglar toza qoladi.
+    'core.middleware.QuietWhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -231,17 +248,37 @@ STATICFILES_DIRS = [BASE_DIR / 'static'] if (BASE_DIR / 'static').is_dir() else 
 # WhiteNoise: fayllarni gzip/brotli bilan siqib, APPEND_SLASH/404 sahifalarini ham
 # xizmat qiladi. Bu ikki kalit bo'lmasa `/static/...` so'rovlari WhiteNoise'ga
 # yetib bormaydi va admin sahifasi CSS'siz (oq/buzilgan) ko'rinadi.
-WHITENOISE_USE_FINDERS = True      # DEBUG=0 bo'lsa ham `static/` dagi fayllar topiladi
+#
+# MUHIM (tuzatilgan xato): `WHITENOISE_USE_FINDERS = True` bo'lsa WhiteNoise
+# faylni STATIC_ROOT (`staticfiles/`, u yerda `.gz` nusxa bor) o'rniga
+# STATICFILES_DIRS (`static/`, siqilmagan) dan oladi — natijada siqish
+# ishlamaydi va `live_room.js` 106 KB bo'lib yuboriladi. Shuning uchun
+# finder faqat DEBUG rejimida (collectstatic qilinmaganda) yoqiladi.
+WHITENOISE_USE_FINDERS = DEBUG     # prod'da STATIC_ROOT (.gz nusxalar) ishlatiladi
 WHITENOISE_AUTOREFRESH = DEBUG     # dev'da har fayl statik bo'ladi; prod'da sentinel fayl ishlaydi
-WHITENOISE_MAX_AGE = 0 if DEBUG else 60 * 60 * 24 * 30
+# MUHIM (tuzatilgan xato): avval 30 kun edi — CSS/JS o'zgarganda ham brauzer
+# eski nusxani ko'rsatardi. 10 daqiqa + `?v=` query versiyasi — yangilanish
+# darhol yetib boradi, lekin oddiy navigatsiyada kesh ishlaydi.
+WHITENOISE_MAX_AGE = 0 if DEBUG else 60 * 10
+# Siqilgan faylni tanlash uchun brauzerning `Accept-Encoding` sarlavhasi
+# tekshiriladi; `Vary: Accept-Encoding` kesh uchun muhim (WhiteNoise o'zi qo'yadi).
+WHITENOISE_SKIP_COMPRESS_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'zip',
+                                       'gz', 'tgz', 'bz2', 'tbz', 'xz', 'br',
+                                       'woff', 'woff2', 'ico', 'mp4', 'mp3']
 
 STORAGES = {
     'default': {
         'BACKEND': 'django.core.files.storage.FileSystemStorage',
     },
     'staticfiles': {
-        # `Compressed*` varianti fayl nomiga hash QO'SHMAYDI: `{% static %}`
-        # manzillari o'zgarmaydi, lekin fayllar `.gz` nusxasi bilan beriladi.
+        # `Compressed*` varianti faylnomiga HASH qo'shmaydi: `{% static %}`
+        # manzillari o'zgarmaydi, fayllar `.gz` nusxasi bilan beriladi.
+        # MUAMMO: `WHITENOISE_MAX_AGE` 30 kun bo'lsa, CSS/JS o'zgarganda
+        # brauzer ESKI faylni ko'rsatib turadi (biz ko'rgan "eski CSS"
+        # holati).
+        # Shuning uchun `?v=` query versiyasi bilan birga qisqa kesh
+        # (10 daqiqa) qo'llanadi — fayl yangilanganda foydalanuvchi tezda
+        # yangisini oladi, lekin har so'rovda qayta yuklanmaydi.
         'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
     },
 }
@@ -250,9 +287,15 @@ MEDIA_URL = '/media/'
 # Media ham loyiha ildizida (railway'ga mos).
 MEDIA_ROOT = BASE_DIR / 'media'
 
-# Diqqat: WhiteNoise faqat STATIC_URL yo'lini xizmat qiladi. DEBUG=0 bo'lganda
-# MEDIA_URL ni Django o'zi bermaydi — buning uchun alohida view kerak
-# (core/urls.py dagi `media_files`).
+# Diqqat: WhiteNoise faqat STATIC_URL yo'lini xizmat qiladi. DEBUG dan qat'i
+# nazar MEDIA_URL ni core/urls.py dagi `serve_media` view beradi (Range/PDF
+# qo'llab-quvvatlanadi). Bu view xatosiz ishlashi uchun `serve()` ga hech qanday
+# qo'shimcha kwarg (masalan `insecure`) uzatilmasligi kerak.
+MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
+
+# Media fayllar yuklash hajmi: 2 MB dan katta fayllar (masalan PDF) xotirada
+# ushlanmaydi, vaqtincha diskda turadi — RAM tejaladi.
+FILE_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 
 
 # Login URL configuration
@@ -267,7 +310,10 @@ LOGOUT_REDIRECT_URL = '/'
 SESSION_COOKIE_NAME = 'online_urgan_session'
 CSRF_COOKIE_NAME = 'online_urgan_csrftoken'
 SESSION_COOKIE_AGE = 60 * 60 * 12  # 12 hours
-SESSION_SAVE_EVERY_REQUEST = True
+# MUHIM (yuklama): `SESSION_SAVE_EVERY_REQUEST = True` har bir so'rovda sessiya
+# jadvaliga UPDATE yuboradi (SQLite'da yozish qulfi) — sahifalar sekinlashadi.
+# Sessiya faqat haqiqatan o'zgarganda yoziladi.
+SESSION_SAVE_EVERY_REQUEST = False
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_HTTPONLY = True
@@ -327,10 +373,97 @@ if os.getenv('TURN_URL'):
     })
 WEBRTC_ICE_SERVERS = _WEBRTC_ICE
 
-# Production loglarini Railway'ning konsoliga chiqarish
+# ---------------------------------------------------------------------------
+# LOGLAR — "shovqinsiz" rejim
+# ---------------------------------------------------------------------------
+# Muammo: server har bir so'rov, statik fayl, WebSocket ulanish/xabar va
+# faol bo'lmagan DB so'rovini INFO darajasida chiqarardi. Jonli efir paytida
+# bu minglab satr → konsol I/O, RAM va (Railway'da) log limiti.
+#
+# Yechim:
+#   • root logger      -> WARNING (faqat xato/muhim holat)
+#   • daphne access    -> ERROR (har WS ulanish/xabar yozilmaydi, 500 esa ko'rinadi)
+#   • django.request   -> ERROR (404'lar ham log'ni to'ldirmaydi)
+#   • django.server    -> WARNING (runserver access logi)
+#   • channels/redis   -> WARNING
+#   • asyncio          -> ERROR ("Task exception was never retrieved" shovqini)
+#
+# Agar xatolarni faylga saqlash kerak bo'lsa (konsolsiz):
+#   LOG_TO_FILE=1   -> logs/app.log faylida WARNING+ yoziladi
+#   LOG_LEVEL=INFO  -> vaqtincha batafsil rejim
+LOG_TO_FILE = os.getenv('LOG_TO_FILE', '').lower() in {'1', 'true', 'yes', 'on'}
+LOG_DIR = BASE_DIR / 'logs'
+
+_handlers = {
+    'console': {
+        'class': 'logging.StreamHandler',
+        # Faqat xabar matni — vaqt tamg'asi/level prefiksi ham shovqin qo'shadi
+        'formatter': 'plain',
+    },
+}
+if LOG_TO_FILE:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    _handlers['file'] = {
+        'class': 'logging.handlers.RotatingFileHandler',
+        'filename': str(LOG_DIR / 'app.log'),
+        'maxBytes': 2 * 1024 * 1024,   # 2 MB
+        'backupCount': 2,              # jami 6 MB dan oshmaydi
+        'formatter': 'verbose',
+        'encoding': 'utf-8',
+    }
+
+_console_only = {'handlers': ['console'], 'propagate': False}
+
+
+def _log_level(env_name, default):
+    """Logger darajasi (env orqali: LOG_LEVEL / DAPHNE_LOG_LEVEL / ...)."""
+    return os.getenv(env_name, default).upper()
+
+
+# Daphne access loglar (WSCONNECT/WSDISCONNECT, har bir HTTP so'rov) INFO
+# darajasida `logging.basicConfig` orqali ROOT logger'ga yoziladi. Shuning
+# uchun ikkita qat'iy nazorat kerak:
+#   1) root darajasi (`LOG_LEVEL`, sukut WARNING) — access logni to'xtatadi;
+#   2) `daphne*` logger'lari (`DAPHNE_LOG_LEVEL`, sukut ERROR) — start/xato
+#      xabarlaridan faqat muhimlarini qoldiradi.
+# Xato izlash kerak bo'lsa: LOG_LEVEL=INFO DAPHNE_LOG_LEVEL=INFO.
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
-    'handlers': {'console': {'class': 'logging.StreamHandler'}},
-    'root': {'handlers': ['console'], 'level': os.getenv('LOG_LEVEL', 'INFO')},
+    'formatters': {
+        'plain': {'format': '%(message)s'},
+        'verbose': {
+            'format': '%(asctime)s %(levelname)s %(name)s: %(message)s',
+            'datefmt': '%Y-%m-%d %H:%M:%S',
+        },
+    },
+    'handlers': _handlers,
+    'root': {
+        'handlers': list(_handlers),
+        'level': os.getenv('LOG_LEVEL', 'WARNING'),
+    },
+    'loggers': {
+        # Daphne: access loglar (WSCONNECT/WSDISCONNECT, har bir so'rov) INFO
+        # darajasida yoziladi — ERROR'ga ko'taramiz, ya'ni HAQIQIY xatolar
+        # ko'rinadi, shovqin esa yo'q.
+        'daphne': dict(_console_only, level=_log_level('DAPHNE_LOG_LEVEL', 'ERROR')),
+        'daphne.server': dict(_console_only, level=_log_level('DAPHNE_LOG_LEVEL', 'ERROR')),
+        'daphne.access': dict(_console_only, level=_log_level('DAPHNE_LOG_LEVEL', 'ERROR')),
+        'channels': dict(_console_only, level=_log_level('CHANNELS_LOG_LEVEL', 'WARNING')),
+        'channels.server': dict(_console_only, level=_log_level('CHANNELS_LOG_LEVEL', 'ERROR')),
+        'channels.layers': dict(_console_only, level=_log_level('CHANNELS_LOG_LEVEL', 'WARNING')),
+        # Access loglar: 5xx dan boshqasi kerak emas.
+        'django.server': dict(_console_only, level='WARNING'),
+        'django.request': {
+            'handlers': list(_handlers),
+            'level': 'ERROR',       # 404/403 log'ni to'ldirmasin
+            'propagate': False,
+        },
+        # Statik fayl so'rovlari (har bir JS/CSS/rasm)
+        'whitenoise': dict(_console_only, level='WARNING'),
+        'asyncio': dict(_console_only, level='ERROR'),
+        # Jonli dars konsumeri: faqat xato bo'lsa
+        'online_urgat.consumers': dict(_console_only, level=_log_level('LIVE_LOG_LEVEL', 'WARNING')),
+    },
 }

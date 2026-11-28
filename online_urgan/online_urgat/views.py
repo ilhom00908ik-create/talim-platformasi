@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 from functools import wraps
 
 import requests
@@ -27,6 +28,10 @@ from .models import Course, Enrollment, LiveLesson, TeacherApplication, TeacherC
 
 MAX_SHARED_QUESTIONS = 200  # Bitta umumiy faylli testdagi maksimal savollar soni
 SHARED_PREVIEW_SIZE = (1400, 2400)  # Rasm preview'ining maksimal o'lchami (px)
+
+# `print()` o'rniga logger: production'da DEBUG darajasi sukut bo'yicha
+# yozilmaydi (settings.LOGGING -> WARNING), ya'ni loglar shovqin qilmaydi.
+logger = logging.getLogger(__name__)
 
 
 def build_shared_preview(uploaded_file, model_with_shared_file):
@@ -228,18 +233,89 @@ def create_live_lesson(request):
 
 
 def login_view(request):
+    """O'qituvchi kabineti kirishi.
+
+    `?next=` (masalan `/online-urgat/live/2/join/`) saqlanadi: kirgandan keyin
+    foydalanuvchi aynan o'sha sahifaga qaytadi. Noto'g'ri shakllangan `next`
+    (masalan `l=/...`) e'tiborsiz qoldirilib, rolga mos kabinetga yuboriladi —
+    404 yuzaga kelmaydi.
+    """
     if request.user.is_authenticated:
-        return redirect(_landing_after_login(request.user))
+        return redirect(_next_url(request, _landing_after_login(request.user)))
 
     if request.method == 'POST':
         form = AuthenticationForm(request, data=request.POST)
         if form.is_valid():
             user = form.get_user()
             login(request, user)
-            return redirect(_landing_after_login(user))
+            return redirect(_next_url(request, _landing_after_login(user)))
     else:
         form = AuthenticationForm()
-    return render(request, 'online_urgat/login.html', {'form': form})
+    return render(request, 'online_urgat/login.html', {
+        'form': form,
+        'next': _raw_next(request),
+    })
+
+
+def _raw_next(request):
+    """`next` qiymatini xavfsiz ko'rinishga keltiradi (faqat lokal yo'l)."""
+    value = (request.POST.get('next') or request.GET.get('next') or '').strip()
+    if not value:
+        return ''
+    if '://' in value:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(value)
+        value = parsed.path or '/'
+        if parsed.query:
+            value += '?' + parsed.query
+    if not value.startswith('/') or value.startswith('//'):
+        return ''
+    return value
+
+
+def _next_url(request, fallback):
+    """Xavfsiz `next` yoki fallback URL nomi/manzilini qaytaradi."""
+    from django.utils.http import url_has_allowed_host_and_scheme
+
+    next_url = _raw_next(request)
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return next_url
+    return fallback
+
+
+def next_compat_redirect(request, target=''):
+    """Buzilgan `.../l=/<manzil>` havolalarini to'g'ri login'ga yo'naltiradi.
+
+    Muammo: login talab qilingan havola noto'g'ri shakllanib
+    `/online-urgat/l=/online-urgat/live/2/join/` ko'rinishida ochilardi va 404
+    qaytarardi. Endi bunday havola login sahifasiga `?next=<haqiqiy manzil>`
+    bilan yo'naltiriladi — foydalanuvchi kirgach aynan darsga tushadi.
+    """
+    from urllib.parse import urlencode
+
+    raw = (target or '').strip().strip('/')
+    if not raw:
+        return redirect('login')
+    if '://' in raw:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(raw)
+        raw = (parsed.path or '').lstrip('/')
+        if parsed.query:
+            raw += '?' + parsed.query
+    if raw.startswith('l='):
+        raw = raw[2:].lstrip('/')
+    next_path = '/' + raw.lstrip('/')
+    # `path` konverteri oxirgi `/`ni yo'qotadi — qayta qo'shamiz (APPEND_SLASH
+    # orqali ortiqcha 301 bo'lmasin).
+    if not next_path.endswith('/'):
+        next_path += '/'
+    return redirect('/login/?' + urlencode({'next': next_path}))
 
 
 def _landing_after_login(user):
@@ -308,7 +384,7 @@ def send_telegram_notification(teacher_app):
                     "reply_markup": json.dumps(reply_markup),
                 }
                 response = requests.post(photo_url, data=payload, files={"photo": photo_file}, timeout=20)
-                print("Foto yuborish javobi:", response.json())
+                logger.debug('Telegram sendPhoto (ariza %s): %s', teacher_app.id, response.status_code)
         else:
             msg_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
             payload = {
@@ -317,9 +393,9 @@ def send_telegram_notification(teacher_app):
                 "reply_markup": json.dumps(reply_markup),
             }
             response = requests.post(msg_url, json=payload, timeout=20)
-            print("Xabar yuborish javobi:", response.json())
+            logger.debug('Telegram sendMessage (ariza %s): %s', teacher_app.id, response.status_code)
     except Exception as exc:
-        print(f"Asosiy o'qituvchi ma'lumotini yuborishda xatolik: {exc}")
+        logger.warning('O\'qituvchi arizasini Telegramga yuborishda xatolik: %s', exc)
 
     if certificates.exists():
         for cert in certificates:
@@ -343,7 +419,7 @@ def send_telegram_notification(teacher_app):
                             timeout=20,
                         )
             except Exception as exc:
-                print(f"Sertifikatni yuborishda xatolik: {exc}")
+                logger.warning('Sertifikatni yuborishda xatolik (%s): %s', cert.pk, exc)
 
 
 # Eski nom (compatibility). Kabinet mantiqi bitta joyda — teacher_dashboard_view.
@@ -706,6 +782,7 @@ def build_live_room_config(request, lesson):
 
     return json.dumps({
         'lessonId': lesson.id,
+        'lessonTitle': lesson.title,
         'roomName': f'live_lesson_{lesson.id}',
         'userId': user.pk,
         'userName': display_name,
@@ -723,6 +800,15 @@ def build_live_room_config(request, lesson):
         'dashboardUrl': '/online-urgat/dashboard/',
         'homeUrl': '/dashboard/' if not is_teacher else '/',
         'leaveUrl': '/online-urgat/dashboard/' if is_teacher else '/dashboard/',
+        # Yuklama rejimi: telefonlar uchun past sifat (360p/15fps), kompyuter
+        # uchun o'rtacha (480p/24fps). Foydalanuvchi xohlasa JS tomonidan
+        # `quality: 'high'` bilan kuchaytirilishi mumkin.
+        'mediaQuality': {
+            'mobile': {'width': 640, 'height': 360, 'frameRate': 15, 'maxBitrate': 250_000},
+            'default': {'width': 854, 'height': 480, 'frameRate': 24, 'maxBitrate': 400_000},
+            'screenMaxBitrate': 1_200_000,
+            'screenFrameRate': 15,
+        },
         # ICE serverlar settings.WEBRTC_ICE_SERVERS orqali sozlanadi (TURN ixtiyoriy).
         'iceServers': getattr(settings, 'WEBRTC_ICE_SERVERS', DEFAULT_ICE_SERVERS),
     }, ensure_ascii=False)
@@ -734,16 +820,25 @@ def join_live_lesson(request, lesson_id):
         lesson = LiveLesson.objects.select_related('teacher', 'course').get(id=lesson_id)
     except LiveLesson.DoesNotExist:
         messages.error(request, 'Bu dars topilmadi.')
-        return redirect('online_urgat:teacher_dashboard')
+        return redirect('dashboard' if not teacher_allowed(request.user) else 'online_urgat:teacher_dashboard')
 
     user = request.user
     is_teacher = bool(user.is_authenticated and user.pk == lesson.teacher_id)
 
-    # Oddiy autentifikatsiya qilingan foydalanuvchi darsga qo'shila oladi
-    # (talaba yoki tasdiqlangan o'qituvchi). Conumer'dagi bir xil tekshiruv bilan.
+    # Har qanday autentifikatsiya qilingan foydalanuvchi (o'quvchi yoki
+    # tasdiqlangan o'qituvchi) darsga kirishi mumkin. FAQAT dars egasi darsni
+    # avtomatik "jonli" qiladi — o'quvchi kirishi darsni boshlab yubormaydi.
     if not lesson.user_can_join(user):
         messages.error(request, 'Bu darsga qo\'shilish huquqi mavjud emas.')
         return redirect('dashboard' if not teacher_allowed(user) else 'online_urgat:teacher_dashboard')
+
+    # Ustoz "Darsxona ochish" ni bosganda dars jonli bo'ladi va boshqa
+    # foydalanuvchilar uni bosh sahifa / dashboard / o'qituvchilar ro'yxatida
+    # ko'rib, qo'shila oladi.
+    if is_teacher and not lesson.is_live:
+        lesson.is_live = True
+        lesson.started_at = lesson.started_at or timezone.now()
+        lesson.save(update_fields=['is_live', 'started_at'])
 
     if not is_teacher and not lesson.is_live:
         messages.info(request, 'Dars hali boshlanmagan. O‘qituvchi darsni boshlagach, darsxona ochiladi.')

@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}MathPlatform{% endblock %}</title>
+    <link rel="icon" href="/favicon.ico?v=2">
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = {
@@ -60,6 +61,26 @@
         }
         .nav-link:hover {
             transform: translateY(-1px);
+        }
+
+        /* ==================================================================
+           YENGIL REJIM (telefon) — CPU/GPU yuklama
+           ------------------------------------------------------------------
+           `backdrop-filter: blur()` telefonda eng qimmat effekt (ayniqsa
+           scroll paytida qotish beradi). Mobil rejimda blur o'chiriladi va
+           o'rniga qattiq, yarim shaffof fon qo'llanadi — ko'rinish saqlanadi,
+           yuklama esa bir necha barobar kamayadi.
+           ================================================================== */
+        @media (max-width: 768px), (prefers-reduced-motion: reduce) {
+            .glass, .glass-soft, .glass-footer {
+                backdrop-filter: none !important;
+                -webkit-backdrop-filter: none !important;
+                box-shadow: none !important;
+            }
+            .glass { background: rgba(15, 23, 42, 0.82); }
+            .glass-soft { background: rgba(15, 23, 42, 0.7); }
+            .glass-footer { background: rgba(15, 23, 42, 0.85); }
+            .nav-link, .nav-link:hover { transition: none; transform: none; }
         }
 
         /* ==================================================================

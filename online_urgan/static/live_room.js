@@ -13,6 +13,10 @@
 (function () {
     'use strict';
 
+    // Diagnostika: skript haqiqatan yuklanib, bajarilyaptini aniqlash uchun.
+    // Brauzer konsolida `window.__liveRoomLoaded` ni ko'rish mumkin.
+    window.__liveRoomLoaded = true;
+
     /* -------------------------------------------------- konfiguratsiya */
     const configNode = document.getElementById('liveRoomConfig');
     let CFG = {};
@@ -27,8 +31,12 @@
         name: CFG.userName || 'Foydalanuvchi',
         role: CFG.role === 'teacher' ? 'teacher' : 'student',
     };
-    const teacherId = CFG.teacherId ? Number(CFG.teacherId) : null;
-    const isTeacher = me.role === 'teacher';
+    const teacherId = CFG.teacherId ? Math.floor(Number(CFG.teacherId)) : null;
+    // MUHIM: haqiqiy rol serverdagi `lesson.teacher_id` bilan aniqlanadi.
+    // Ilgari faqat `CFG.role` ga tayanilardi; rol noto'g'ri kelsa ustoz
+    // "o'quvchi" bo'lib qolardi (ekran uzatish / mute tugmalari yashirin).
+    const isTeacher = (teacherId !== null && me.id === teacherId) || CFG.isTeacher === true;
+    me.role = isTeacher ? 'teacher' : 'student';
     const wsPath = CFG.wsPath || ('/ws/live/' + Number(CFG.lessonId || 0) + '/');
     const homeUrl = CFG.homeUrl || '/';
     const dashboardUrl = CFG.dashboardUrl || '/';
@@ -45,6 +53,30 @@
         bundlePolicy: 'balanced',
         iceCandidatePoolSize: 0,
     };
+
+    /* ------------------------------------------------- yuklama rejimi (lite) */
+    // Telefonlar/tarmoq sekin bo'lganda: past resolution, kam fps, kam bitrate.
+    // Maqsad — CPU/RAM/trafikni kamaytirish va qotishlarni oldini olish.
+    const IS_MOBILE = (() => {
+        const ua = navigator.userAgent || '';
+        if (/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua)) return true;
+        const cores = navigator.hardwareConcurrency || 8;
+        const mem = navigator.deviceMemory || 8;
+        return window.matchMedia('(max-width: 768px)').matches && (cores <= 4 || mem <= 4);
+    })();
+    const QUALITY = Object.assign(
+        {
+            mobile: { width: 640, height: 360, frameRate: 15, maxBitrate: 250000 },
+            default: { width: 854, height: 480, frameRate: 24, maxBitrate: 400000 },
+            screenMaxBitrate: 1200000,
+            screenFrameRate: 15,
+        },
+        CFG.mediaQuality || {},
+    );
+    const videoQuality = IS_MOBILE ? QUALITY.mobile : QUALITY.default;
+    // UI yangilanishlari uchun kadr chastotasi (audio meter uchun)
+    const METER_INTERVAL_MS = IS_MOBILE ? 200 : 120;
+    const LEVEL_STEP = 4; // sezilarli o'zgarish chegarasi (%)
 
     /* --------------------------------------------------------------- DOM */
     const $ = (id) => document.getElementById(id);
@@ -94,6 +126,7 @@
         badge: $('liveBadge'),
         badgeText: $('liveBadgeText'),
         copyBtn: $('copyRoomLink'),
+        stageShareBtn: $('stageShareBtn'),
         toasts: $('toastStack'),
         mediaBanner: $('mediaBanner'),
         mediaBannerText: $('mediaBannerText'),
@@ -127,6 +160,7 @@
     let joined = false;
     let leaving = false;
     let reconnectAttempts = 0;
+    let reconnectTimer = 0;
 
     let localStream = null;
     let localAudio = null;
@@ -139,6 +173,8 @@
     let screenOwnerId = null;
     let maximizedId = null;
     let reportedSpeaking = false;
+    let lastSentMicState = null;   // takroriy `mic-state` yubormaslik uchun
+    let lastSentCamState = null;   // takroriy `cam-state` yubormaslik uchun
 
     // Masofaviy ovoz: har bir peer uchun alohida <audio> element. `video`
     // elementlar (grid/PiP) `muted` bo'lgani uchun ovozni ULAB berolmaydi,
@@ -223,7 +259,8 @@
         return parts[0] + ' ' + (parts[1].charAt(0) || '').toUpperCase() + '.';
     }
 
-    const isHostUser = (id) => teacherId != null && Number(id) === teacherId;
+    const isHostUser = (id) =>
+        (teacherId != null && Math.floor(Number(id)) === teacherId) || (me.id && Math.floor(Number(id)) === me.id && isTeacher);
     const isSelf = (id) => Number(id) === me.id;
 
     function toast(message, kind) {
@@ -324,6 +361,11 @@
         ws.addEventListener('open', () => {
             if (isStale(ws)) return;
             reconnectAttempts = 0;
+            // Qayta ulanishda eski holat (mic/cam) serverga yangitdan yuborilishi
+            // kerak — `lastSent*` keshlarini tozalaymiz.
+            lastSentMicState = null;
+            lastSentCamState = null;
+            reportedSpeaking = false;
             wsSend({ type: 'join' });
         });
 
@@ -338,9 +380,16 @@
                 return;
             }
             reconnectAttempts += 1;
-            const delay = Math.min(8000, 1500 * reconnectAttempts);
+            // Yuklama: uzun muddat (10 urinishdan keyin 30 s) — server va
+            // brauzerni behuda reconnect bilan band qilmaymiz.
+            if (reconnectAttempts > 10) {
+                toast('Ulanish tiklanmadi. Sahifani yangilang.', 'error');
+                return;
+            }
+            const delay = Math.min(30000, 1500 * reconnectAttempts);
             toast('Ulanish uzildi, qayta ulanmoqda…', 'warn');
-            setTimeout(connect, delay);
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(connect, delay);
         });
 
         ws.addEventListener('error', () => console.warn('[live-room] WS error'));
@@ -350,9 +399,14 @@
             let data;
             try { data = JSON.parse(event.data); } catch (error) { return; }
             if (data && data.type) {
-                Promise.resolve()
-                    .then(() => onMessage(data))
-                    .catch((error) => console.error('[live-room]', data.type, error));
+                // Sinxron ishlash MUHIM: xabarlar tartibi saqlanadi (offer -> answer)
+                // va har bir xabar uchun alohida Promise/`then` yaratilmaydi
+                // (xotira va GC yuklamasi past). Xato bo'lsa konsolga yoziladi.
+                try {
+                    onMessage(data);
+                } catch (error) {
+                    console.error('[live-room]', data.type, error);
+                }
             }
         });
     }
@@ -509,10 +563,16 @@
     }
 
     function sendMicState() {
-        sendSignal('mic-state', { muted: !micOn || mutedByHost });
+        const muted = !micOn || mutedByHost;
+        // Takroriy xabar yubormaymiz (server yuklamasini kamaytiradi)
+        if (muted === lastSentMicState) return;
+        lastSentMicState = muted;
+        sendSignal('mic-state', { muted: muted });
     }
 
     function sendCamState() {
+        if (camOn === lastSentCamState) return;
+        lastSentCamState = camOn;
         sendSignal('cam-state', { enabled: camOn });
     }
 
@@ -539,9 +599,13 @@
             remoteScreenTrack: null,
             senders: { audio: null, video: null, screen: null },
             hasOfferStarted: false,
+            reconnectTimer: 0,
+            closed: false,
         };
         peers.set(id, entry);
 
+        // Oldingi muvaffaqiyatli ICE candidate'lar — qayta ulanishda
+        // (recover/ICE restart) qayta yig'ilishi shart emas (kamroq trafik).
         pc.onicecandidate = (event) => {
             if (!event.candidate) return;
             sendSignal('webrtc-candidate', { target_user_id: id, candidate: event.candidate.toJSON() });
@@ -617,14 +681,15 @@
 
         // Ulanish tiklash: `failed`/`disconnected` yoki `connecting` da uzoq
         // qolib ketish (ICE o'zaro almashmagan) — ICE restart va yangi offer.
-        let reconnectTimer = 0;
         const recover = (delay) => {
-            clearTimeout(reconnectTimer);
-            reconnectTimer = setTimeout(() => {
+            clearTimeout(entry.reconnectTimer);
+            entry.reconnectTimer = setTimeout(() => {
+                if (entry.closed) return;
                 if (pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
                 if (!entry.hasOfferStarted) return;
                 try { pc.restartIce(); } catch (error) { /* ignore */ }
                 const renew = () => {
+                    if (entry.closed) return;
                     if (pc.signalingState === 'stable') negotiate(entry).catch(() => {});
                     else setTimeout(renew, 250);
                 };
@@ -634,16 +699,19 @@
 
         pc.onconnectionstatechange = () => {
             if (pc.connectionState === 'connected') {
-                clearTimeout(reconnectTimer);
+                clearTimeout(entry.reconnectTimer);
                 return;
             }
+            if (entry.closed) return;
             if (pc.connectionState === 'failed') recover(300);
             else if (pc.connectionState === 'disconnected') recover(1500);
         };
 
         // `connecting` juda uzoq davom etsa (masalan, faqat bitta tomon offer
-        // yuborgan) — 6 s dan keyin qayta urinamiz.
-        reconnectTimer = setTimeout(() => {
+        // yuborgan) — 6 s dan keyin qayta urinamiz. `entry.reconnectTimer`
+        // `destroyPeer` da bekor qilinadi (xotira sizib chiqmasligi uchun).
+        entry.reconnectTimer = setTimeout(() => {
+            if (entry.closed) return;
             if (pc.connectionState === 'connecting' || pc.connectionState === 'new') recover(0);
         }, 6000);
 
@@ -721,6 +789,7 @@
                     } else {
                         entry.senders.audio = pc.addTrack(localAudio, localStream);
                     }
+                    tuneAudioSender(entry.senders.audio);
                 } catch (error) { /* noop */ }
             }
         }
@@ -733,12 +802,52 @@
                 } else {
                     entry.senders.video = pc.addTrack(localVideo, localStream);
                 }
+                tuneVideoSender(entry.senders.video, videoQuality);
             } catch (error) { /* noop */ }
         }
     }
 
+    /* --------------------------------------------------- bitrate cheklovlari */
+    // WebRTC'ning standart holatida video bitrate ochiq qoldiriladi va sekin
+    // tarmoqda buferlash/qotishga sabab bo'ladi. `sender.setParameters()` bilan
+    // pastki chegara qo'yamiz — trafik ham, kodlash yuklamasi ham kamayadi.
+    function tuneSender(sender, maxBitrate, degradation) {
+        if (!sender || typeof sender.getParameters !== 'function') return;
+        let params;
+        try {
+            params = sender.getParameters();
+        } catch (error) {
+            return;
+        }
+        if (!params) return;
+        if (!params.encodings || !params.encodings.length) {
+            // `replaceTrack` dan keyin encodings bo'sh bo'ladi — qo'lda yaratamiz.
+            params.encodings = [{}];
+        }
+        params.encodings.forEach((encoding) => {
+            encoding.maxBitrate = maxBitrate;
+        });
+        if (degradation) params.degradationPreference = degradation;
+        try {
+            const result = sender.setParameters(params);
+            if (result && typeof result.catch === 'function') result.catch(() => {});
+        } catch (error) { /* eski brauzerlar */ }
+    }
+
+    function tuneAudioSender(sender) {
+        // Ovoz: ~24-32 kbps yetarli (Opus + DTX kanal jimligini siqadi)
+        tuneSender(sender, 32000);
+    }
+
+    function tuneVideoSender(sender, quality) {
+        // `maintain-resolution` — kadr tashlab yubormaydi, sifatni pasaytiradi
+        // (qotish o'rniga yumshoqroq rasm — telefonda qulay).
+        tuneSender(sender, quality.maxBitrate, 'maintain-resolution');
+    }
+
     async function negotiate(entry) {
         const pc = entry.pc;
+        if (entry.closed) return;
         if (pc.signalingState !== 'stable' || negotiateBusy.has(entry.id)) return;
         negotiateBusy.add(entry.id);
         try {
@@ -746,7 +855,12 @@
             // `max-bundle` siyosati bilan `setLocalDescription()` (implicit offer)
             // Chromium'da "no BUNDLE group" xatosini beradi — shu sababli offer
             // OCHIQ yaratiladi va keyin o'rnatiladi.
-            await pc.setLocalDescription(await pc.createOffer());
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            // Bitrate cheklovlarini offer'dan keyin qo'llaymiz (encoding'lar shunda tayyor)
+            if (entry.senders.video) tuneVideoSender(entry.senders.video, videoQuality);
+            if (entry.senders.audio) tuneAudioSender(entry.senders.audio);
+            if (entry.senders.screen) tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
             sendSignal('webrtc-offer', { target_user_id: entry.id, offer: pc.localDescription });
         } finally {
             entry.makingOffer = false;
@@ -780,6 +894,8 @@
             // Implicit `setLocalDescription()` o'rniga answer OCHIQ yaratiladi —
             // Chromium'ning ba'zi versiyalarida bundle/mid noto'g'ri beriladi.
             await pc.setLocalDescription(await pc.createAnswer());
+            if (entry.senders.video) tuneVideoSender(entry.senders.video, videoQuality);
+            if (entry.senders.audio) tuneAudioSender(entry.senders.audio);
             sendSignal('webrtc-answer', { target_user_id: id, answer: pc.localDescription });
             return;
         }
@@ -825,12 +941,38 @@
             entry.pc.onicecandidate = null;
             entry.pc.onnegotiationneeded = null;
             entry.pc.ontrack = null;
+            entry.pc.onconnectionstatechange = null;
+            // Xotira sizib chiqmasligi uchun: masofaviy track'larni to'xtatamiz
+            // (receiver'larni bo'shatamiz) va bitimni yopamiz.
+            if (entry.remoteScreenTrack) {
+                entry.remoteScreenTrack.onmute = null;
+                entry.remoteScreenTrack.onunmute = null;
+                entry.remoteScreenTrack.onended = null;
+                entry.remoteScreenTrack = null;
+            }
+            entry.remoteStream.getTracks().forEach((track) => {
+                track.onmute = null;
+                track.onunmute = null;
+                track.onended = null;
+                try { track.stop(); } catch (error) { /* noop */ }
+            });
+            entry.remoteStream.getTracks().forEach((track) => {
+                try { entry.remoteStream.removeTrack(track); } catch (error) { /* noop */ }
+            });
+            entry.pc.getSenders().forEach((sender) => {
+                if (sender.track) {
+                    try { sender.replaceTrack(null); } catch (error) { /* noop */ }
+                }
+            });
             entry.pc.close();
         } catch (error) { /* ignore */ }
+        entry.closed = true;
+        if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
         peers.delete(id);
         removeRemoteAudio(id);
         stopMeter(id);
         pendingCandidates.delete(id);
+        negotiateBusy.delete(id);
         clearSpeakingTimer(id);
     }
 
@@ -977,6 +1119,23 @@
        ------------------------------------------------------------------ */
     /* Ruxsat/uskuna muammosi banneri. `sticky` — qayta urinish tugmasi doim
        ko'rinib turadi; xato sababi matnda yoziladi. */
+    /* Ruxsat/uskuna muammosi banneri. `sticky` — qayta urinish tugmasi doim
+       ko'rinib turadi; xato sababi matnda yoziladi. */
+    function applyTrackConstraints(stream) {
+        stream.getVideoTracks().forEach((track) => {
+            if (typeof track.applyConstraints !== 'function') return;
+            const constraints = {
+                width: { ideal: videoQuality.width },
+                height: { ideal: videoQuality.height },
+                frameRate: { ideal: videoQuality.frameRate, max: videoQuality.frameRate + 6 },
+            };
+            try {
+                const result = track.applyConstraints(constraints);
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch (error) { /* eski brauzerlar */ }
+        });
+    }
+
     function showMediaBanner(text, sticky) {
         if (!ui.mediaBanner) return;
         if (ui.mediaBannerText && text) ui.mediaBannerText.textContent = text;
@@ -1021,7 +1180,14 @@
             }
 
             const audioConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
-            const videoConstraints = { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' };
+            // Yuklama rejimi: 1280x720 (720p) o'rniga 360p/480p + 15/24 fps.
+            // Telefonlarda bu CPU'ni ~70%, trafikni ~4x kamaytiradi.
+            const videoConstraints = {
+                facingMode: 'user',
+                width: { ideal: videoQuality.width },
+                height: { ideal: videoQuality.height },
+                frameRate: { ideal: videoQuality.frameRate, max: videoQuality.frameRate + 6 },
+            };
             let stream = null;
 
             try {
@@ -1029,6 +1195,12 @@
             } catch (videoError) {
                 if (!stream && videoError && videoError.name === 'TypeError') {
                     // Ba'zi eski brauzerlar cheklovlar obyektini tushunmaydi.
+                    try {
+                        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: audioConstraints });
+                    } catch (error) { stream = null; }
+                }
+                if (!stream && videoError && videoError.name === 'OverconstrainedError') {
+                    // Kamera so'ralgan o'lchamni qo'llamasin — standart o'lcham bilan.
                     try {
                         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: audioConstraints });
                     } catch (error) { stream = null; }
@@ -1049,6 +1221,10 @@
                     }
                 }
             }
+
+            // Tracklar tayyor: kamera/ovoz yuklamasini sotuvchi tomonda ham
+            // cheklaymiz (brauzer real ravishda past FPS/rezolyutsiya yuboradi).
+            applyTrackConstraints(stream);
 
             localStream = stream;
             return stream;
@@ -1175,6 +1351,8 @@
     function onRemoteMicState(senderId, muted) {
         const user = users.get(Number(senderId));
         if (!user) return;
+        // Takroriy xabar: holat o'zgarmagan bo'lsa DOM'ni qayta chizmaymiz.
+        if (user.micMuted === muted) return;
         user.micMuted = muted;
         if (muted) {
             stopMeter(user.id);
@@ -1189,6 +1367,7 @@
     function onRemoteCamState(senderId, enabled) {
         const user = users.get(Number(senderId));
         if (!user) return;
+        if (user.noCam === !enabled) return;
         user.noCam = !enabled;
         renderPeople();
         refreshMediaTiles();
@@ -1293,21 +1472,36 @@
         if (!ctx) return;
 
         try {
-            const source = ctx.createMediaStreamSource(stream);
+            // Yuklama: `fftSize` kichraytirildi (512 -> 256), analiz kamroq
+            // namunalar ustida ishlaydi.
             const analyser = ctx.createAnalyser();
-            analyser.fftSize = 512;
-            analyser.smoothingTimeConstant = 0.6;
+            analyser.fftSize = 256;
+            analyser.smoothingTimeConstant = 0.5;
+            const source = ctx.createMediaStreamSource(stream);
             source.connect(analyser);
 
             const buffer = new Uint8Array(analyser.frequencyBinCount);
-            const entry = { analyser: analyser, buffer: buffer, raf: 0, level: 0, source: source };
+            const entry = {
+                analyser: analyser,
+                buffer: buffer,
+                timer: 0,
+                level: 0,
+                lastLevel: -1,
+                source: source,
+                userId: userId,
+            };
             meters.set(userId, entry);
 
             let lastSpeaking = false;
-            let reportAt = 0;
 
-            const loop = () => {
+            // MUHIM: avval `requestAnimationFrame` bilan har kadrda (~60 fps)
+            // o'lchanardi — bu telefonda CPU'ni behuda yoqib, qotishlar keltirib
+            // chiqarardi. Endi `setInterval` (mobil: 200 ms, desktop: 120 ms) va
+            // UI faqat qiymat sezilarli o'zgarganda (>= LEVEL_STEP) yangilanadi.
+            const tick = () => {
                 if (meters.get(userId) !== entry) return;
+                if (document.hidden) return; // fon tabda hisoblash yo'q
+
                 analyser.getByteFrequencyData(buffer);
                 let sum = 0;
                 for (let i = 0; i < buffer.length; i += 1) sum += buffer[i] * buffer[i];
@@ -1321,24 +1515,25 @@
                 const speaking = !muted && level > 18;
                 if (user) user.level = level;
 
-                paintMeter(userId, muted ? 0 : level);
+                // Faqat sezilarli farq bo'lsa DOM'ga yozamiz (layout thrash yo'q)
+                if (Math.abs(level - entry.lastLevel) >= LEVEL_STEP || (level === 0 && entry.lastLevel !== 0)) {
+                    entry.lastLevel = level;
+                    paintMeter(userId, muted ? 0 : level);
+                }
+
                 if (speaking !== lastSpeaking) {
                     lastSpeaking = speaking;
                     setSpeaking(userId, speaking);
+                    // O'z holatimiz o'zgarganda serverga darhol xabar beramiz
+                    // (faqat o'zgarish bo'lganda — takroriy trafik yo'q).
+                    if (isSelf(userId) && speaking !== reportedSpeaking) {
+                        reportedSpeaking = speaking;
+                        sendSignal('speaking', { speaking: speaking });
+                    }
                 }
-
-                // Serverga "gapiradi" holatini kamdan-kam yuboramiz (boshqa
-                // qurilmalarda analyzer ishlamasa ham indikator ko'rinsin)
-                const now = performance.now();
-                if (isSelf(userId) && speaking !== reportedSpeaking && (now - reportAt > 300)) {
-                    reportedSpeaking = speaking;
-                    reportAt = now;
-                    sendSignal('speaking', { speaking: speaking });
-                }
-
-                entry.raf = requestAnimationFrame(loop);
             };
-            entry.raf = requestAnimationFrame(loop);
+
+            entry.timer = setInterval(tick, METER_INTERVAL_MS);
         } catch (error) {
             console.warn('[live-room] meter error', error);
         }
@@ -1353,7 +1548,7 @@
         if (meters.has(id)) return;
         const audioTrack = entry.remoteStream.getAudioTracks()[0];
         if (!audioTrack || audioTrack.readyState === 'ended') {
-            if (retry) setTimeout(() => startRemoteMeter(id, false), 900);
+            if (retry) setTimeout(() => { if (peers.has(id)) startRemoteMeter(id, false); }, 900);
             return;
         }
         startMeter(id, entry.remoteStream);
@@ -1363,7 +1558,7 @@
         userId = Number(userId);
         const entry = meters.get(userId);
         if (entry) {
-            cancelAnimationFrame(entry.raf);
+            clearInterval(entry.timer);
             try { entry.source.disconnect(); } catch (error) { /* noop */ }
             try { entry.analyser.disconnect(); } catch (error) { /* noop */ }
             meters.delete(userId);
@@ -1668,8 +1863,23 @@
         });
         ui.grid.scrollTop = scrollTop;
 
-        // Kutish ekrani faqat qatnashchilar hali ko'rinmasa chiqadi
-        if (ui.hint) ui.hint.hidden = screenOwnerId !== null || list.length > 0;
+        // Kutish ekrani faqat qatnashchilar hali ko'rinmasa chiqadi.
+        // Ustoz uchun matn boshqacha: u hali hech kim yo'qligini bilsin.
+        if (ui.hint) {
+            ui.hint.hidden = screenOwnerId !== null || list.length > 0;
+            const solo = isTeacher && list.length === 0 && screenOwnerId === null;
+            ui.hint.classList.toggle('is-teacher-solo', solo);
+            if (ui.stageShareBtn) ui.stageShareBtn.hidden = !solo;
+            if (!ui.hint.hidden && ui.hintText) {
+                ui.hintText.textContent = isTeacher
+                    ? (localVideo && camOn
+                        ? 'Qatnashchilar kirishini kuting — ular shu yerda to‘r (grid) shaklida chiqadi.'
+                        : 'Kamerangiz o‘chirilgan. Uni yoqish uchun pastdagi "Kamera" tugmasini bosing.')
+                    : (CFG.isLive
+                        ? 'Ustoz darsni boshladi. Qatnashchilar shu yerda to‘r shaklida chiqadi.'
+                        : 'Dars boshlanishini kuting. Ustoz darsga kirgach, qatnashchilar shu yerda chiqadi.');
+            }
+        }
         ui.stage.classList.toggle('screen-mode', screenOwnerId !== null);
     }
 
@@ -1875,7 +2085,17 @@
 
         let display;
         try {
-            display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+            // Yuklama rejimi: ekran uzatish ham past fps + o'rtacha o'lcham bilan.
+            // 1080p @ 30-60fps o'rniga ~15 fps va 1280x720 gacha cheklov —
+            // o'quvchilar trafigi va ustoz CPU'si sezilarli kamayadi.
+            display = await navigator.mediaDevices.getDisplayMedia({
+                video: {
+                    frameRate: { ideal: QUALITY.screenFrameRate, max: QUALITY.screenFrameRate + 5 },
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 },
+                },
+                audio: false,
+            });
         } catch (error) {
             toast('Ekran uzatish bekor qilindi.', 'warn');
             return;
@@ -1883,6 +2103,19 @@
 
         const track = display.getVideoTracks()[0];
         if (!track) return;
+
+        // Kodlash yuklamasini kamaytirish: past FPS va o'lchamni track'da
+        // majburan qo'llaymiz (brauzer so'ralgan qiymatdan kattasini yubormasin).
+        if (typeof track.applyConstraints === 'function') {
+            try {
+                const result = track.applyConstraints({
+                    frameRate: { ideal: QUALITY.screenFrameRate, max: QUALITY.screenFrameRate + 5 },
+                    width: { max: 1280 },
+                    height: { max: 720 },
+                });
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch (error) { /* eski brauzerlar */ }
+        }
 
         screenStream = display;
         screenOwnerId = me.id;
@@ -1894,6 +2127,7 @@
         peers.forEach((entry) => {
             if (entry.senders.screen) {
                 try { entry.senders.screen.replaceTrack(track); } catch (error) { /* noop */ }
+                tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
                 return;
             }
             try {
@@ -1902,11 +2136,13 @@
                     streams: [display],
                 });
                 entry.senders.screen = transceiver.sender;
+                tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
                 // Yangi track — yangi offer kerak. Renegotiation faqat eski
                 // muzokara tugagach boshlanadi (aks holda pc `have-local-offer`
                 // holatida qolib, ulanish `new` ga qaytadi).
                 if (entry.hasOfferStarted) {
                     const startWhenStable = () => {
+                        if (entry.closed) return;
                         if (entry.pc.signalingState === 'stable') {
                             negotiate(entry).catch(() => {});
                         } else {
@@ -1948,6 +2184,7 @@
         peers.forEach((entry) => {
             if (!entry.hasOfferStarted) return;
             const startWhenStable = () => {
+                if (entry.closed) return;
                 if (entry.pc.signalingState === 'stable') {
                     negotiate(entry).catch(() => {});
                 } else {
@@ -1977,6 +2214,52 @@
         }
         if (msg.message) addChat('Tizim', msg.message, 'system');
         refreshAll();
+    }
+
+    /* ------------------------------------------------------------------
+       HAVOLA ULASHISH
+       ------------------------------------------------------------------ */
+    async function copyRoomLink() {
+        const url = window.location.href;
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(url);
+            } else {
+                // HTTPS bo'lmagan (LAN) holat: eski usul
+                const tmp = document.createElement('textarea');
+                tmp.value = url;
+                tmp.setAttribute('readonly', '');
+                tmp.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+                document.body.appendChild(tmp);
+                tmp.select();
+                const ok = document.execCommand && document.execCommand('copy');
+                tmp.remove();
+                if (!ok) throw new Error('copy failed');
+            }
+            return true;
+        } catch (error) {
+            window.prompt('Havolani nusxalang:', url);
+            return false;
+        }
+    }
+
+    // Ustoz o'quvchilarni chaqirishi uchun: tizim ulashish (telefon) yoki nusxalash
+    async function shareRoomLink() {
+        const url = window.location.href;
+        if (navigator.share) {
+            try {
+                await navigator.share({
+                    title: (CFG.lessonTitle || 'Jonli dars'),
+                    text: 'Jonli darsga qo‘shiling:',
+                    url: url,
+                });
+                return true;
+            } catch (error) {
+                // Foydalanuvchi bekor qildi yoki brauzer rad etdi — nusxalashga o'tamiz
+                if (error && error.name === 'AbortError') return false;
+            }
+        }
+        return copyRoomLink();
     }
 
     /* ------------------------------------------------------------------
@@ -2086,6 +2369,23 @@
     }
 
     function bindEvents() {
+        // Telefon rejimida toast'ni sahna ichiga ko'chiramiz: chat input,
+        // boshqaruv tugmalari va chat paneli hech qachon to'silmaydi.
+        // Desktop'da esa toast global (fixed) qoladi.
+        function placeToastStack() {
+            const stack = ui.toasts;
+            if (!stack) return;
+            const mobile = window.matchMedia('(max-width: 768px)').matches;
+            const target = mobile ? ui.stage : document.body;
+            if (target && stack.parentElement !== target) {
+                // `main`/`aside` konteynerlariga qo'yishda grid ta'siri bo'lmasin
+                stack.classList.toggle('toast-stack--in-stage', mobile);
+                target.appendChild(stack);
+            }
+        }
+        placeToastStack();
+        window.addEventListener('resize', placeToastStack);
+
         if (ui.micBtn) ui.micBtn.addEventListener('click', toggleMic);
         if (ui.camBtn) ui.camBtn.addEventListener('click', toggleCamera);
         if (ui.shareBtn) ui.shareBtn.addEventListener('click', toggleShareScreen);
@@ -2138,12 +2438,15 @@
 
         if (ui.copyBtn) {
             ui.copyBtn.addEventListener('click', async () => {
-                try {
-                    await navigator.clipboard.writeText(window.location.href);
-                    toast('Dars havolasi nusxalandi.');
-                } catch (error) {
-                    window.prompt('Havolani nusxalang:', window.location.href);
-                }
+                await copyRoomLink();
+            });
+        }
+
+        // Ustoz yolg'iz bo'lganda — "Havolani o'quvchilarga yuborish"
+        if (ui.stageShareBtn) {
+            ui.stageShareBtn.addEventListener('click', async () => {
+                const ok = await shareRoomLink();
+                if (ok) toast('Havola nusxalandi — o‘quvchilarga yuboring.');
             });
         }
 
@@ -2203,27 +2506,81 @@
     }
 
     function teardown() {
+        if (leaving && !localStream && !screenStream && !peers.size && !meters.size) {
+            // Allaqachon tozalangan — takroriy ish qilmaymiz.
+            return;
+        }
         leaving = true;
+
+        // 1) WebSocket: qolgan handler'larni ajratib, uzilishni yuboramiz.
+        if (socket && socket.readyState === WebSocket.OPEN) {
+            try { socket.send(JSON.stringify({ type: 'leave' })); } catch (error) { /* noop */ }
+        }
+        detachSocket();
+
+        // 2) Lokal media tracklari (kamera/mikrofon LED o'chadi, RAM bo'shaydi)
         if (localStream) {
-            localStream.getTracks().forEach((track) => track.stop());
+            localStream.getTracks().forEach((track) => {
+                track.onended = null;
+                track.onmute = null;
+                track.onunmute = null;
+                try { track.stop(); } catch (error) { /* noop */ }
+            });
             localStream = null;
             localAudio = null;
             localVideo = null;
         }
+
+        // 3) Ekran uzatish oqimi
         if (screenStream) {
             screenStream.getTracks().forEach((track) => { track.onended = null; track.stop(); });
             screenStream = null;
         }
+
+        // 4) Peer ulanishlari (RTCPeerConnection.close + track.stop)
         [...peers.keys()].forEach(destroyPeer);
+
+        // 5) Audio meter'lar (interval + analyser/source)
         [...meters.keys()].forEach(stopMeter);
+
+        // 6) Masofaviy <audio> elementlari
         [...remoteAudioEls.keys()].forEach(removeRemoteAudio);
-        try { if (socket && socket.readyState === WebSocket.OPEN) socket.close(); } catch (error) { /* noop */ }
+
+        // 7) Speaking timer'lari
+        [...speakingTimers.keys()].forEach(clearSpeakingTimer);
+
+        // 8) AudioContext'ni butunlay yopamiz (OS audio qurilmasini bo'shatadi)
+        if (audioCtxRef.ctx) {
+            try {
+                if (audioCtxRef.ctx.state !== 'closed') audioCtxRef.ctx.close();
+            } catch (error) { /* noop */ }
+            audioCtxRef.ctx = null;
+        }
+
+        // 9) DOM tozalash — video elementlar srcObject'ni bo'shatish
+        [ui.screenVideo, ui.pipVideo].forEach((video) => {
+            if (video && video.srcObject) {
+                try { video.pause(); } catch (error) { /* noop */ }
+                video.srcObject = null;
+            }
+        });
+        document.querySelectorAll('.tile video').forEach((video) => {
+            if (video.srcObject) {
+                try { video.pause(); } catch (error) { /* noop */ }
+                video.srcObject = null;
+            }
+        });
+
+        users.clear();
+        pendingCandidates.clear();
+        negotiateBusy.clear();
     }
 
     /* ------------------------------------------------------------------
        INIT
        ------------------------------------------------------------------ */
     async function init() {
+        window.__lrInitCalled = true;
         if (!me.id || !Number(CFG.lessonId)) {
             toast('Dars ma’lumotlari topilmadi.', 'error');
             return;

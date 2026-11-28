@@ -30,6 +30,9 @@ urlpatterns = [
     path('live/create/', views.create_live_lesson, name='create_live_lesson'),
     path('live/<int:lesson_id>/join/', views.join_live_lesson, name='join_live_lesson'),
 
+    # Buzilgan `l=` havolalar uchun moslik (404 o'rniga login -> next).
+    path('l=<path:target>', views.next_compat_redirect, name='next_compat'),
+
     # Compatibility aliases only for legacy non-canonical routes; keep them unique.
     path('online_urgat/apply/', views.teacher_register_view, name='teacher_register_legacy'),
     path('online_urgat/pending/', views.teacher_pending_view, name='teacher_pending_legacy'),

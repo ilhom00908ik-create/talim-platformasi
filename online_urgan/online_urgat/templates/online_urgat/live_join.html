@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-    <link rel="stylesheet" href="{% static 'live_room.css' %}?v=15">
+    <link rel="stylesheet" href="{% static 'live_room.css' %}?v=19">
     <style>
         /* Zoom uslubi: butun xona foni mutlaqo qora */
         html,
@@ -19,6 +19,22 @@
             background: #000;
             margin: 0;
             height: 100%;
+            /* Gorizontal skroll hech qachon bo'lmasin (mobil talab) */
+            max-width: 100%;
+            overflow-x: hidden;
+        }
+
+        /* Telefon (<=768px): serverdagi og'ir Google Font so'rovi yuklamani
+           oshiradi — mobil qurilmada tizim shrifti tezroq va yengilroq. */
+        @media (max-width: 768px) {
+            body.live-room {
+                font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            }
+            .room-controls .ctrl-btn,
+            .room-header__actions .ctrl-btn {
+                min-height: 44px;
+                min-width: 44px;
+            }
         }
     </style>
 </head>
@@ -172,6 +188,15 @@
                         Dars boshlanishini kuting. Ustoz darsga kirgach, bu yerda qatnashchilar qora fonda to'ri (grid)
                         shaklida chiqadi.{% endif %}
                     </p>
+                    {# Ustoz yolg'iz bo'lganda — o'quvchilarni chaqirish uchun havola #}
+                    <button id="stageShareBtn" type="button" class="stage-hint__share" hidden>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                        <span>Havolani o'quvchilarga yuborish</span>
+                    </button>
                     <div class="stage-hint__dots"><span></span><span></span></div>
                 </div>
             </div>
@@ -285,7 +310,10 @@
     <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
     <script id="liveRoomConfig" type="application/json">{{ live_room_config|safe }}</script>
-    <script src="{% static 'live_room.js' %}?v=15" defer></script>
+    {% comment %} `defer` o'rniga oddiy `src`: skript `</body>` oldida turgani uchun
+    DOM allaqachon tayyor. Ko'p qatorli izohlar uchun `{# #}` emas,
+    `{% comment %}` ishlatiladi — aks holda matn sahifada ko'rinib qoladi. {% endcomment %}
+    <script src="{% static 'live_room.js' %}?v=19"></script>
 </body>
 
 </html>

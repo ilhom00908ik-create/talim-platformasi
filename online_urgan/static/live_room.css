@@ -36,6 +36,11 @@
        tanlaydi, aks holda `100vh` ishlatiladi — rasm yorilib ketmasin. */
     height: 100vh;
     height: 100dvh;
+    /* Flex-ustun: media-banner / audio-hint o'z joyini oladi, `.room-app`
+       qolgan balandlikni egallaydi. Shu tufayli mobile rejimda chat paneli
+       hech qachon ekrandan chiqib ketmaydi. */
+    display: flex;
+    flex-direction: column;
     /* Talab: orqa fon to'liq qora */
     background: #000;
     color: var(--room-text);
@@ -57,6 +62,9 @@
     height: 100dvh;
     padding: 12px;
     background: #000;
+    /* `body` flex-ustun bo'lgani uchun banner bilan birga ham to'g'ri
+       balandlikni oladi (min-height: 0 — grid bolalari siqilsin). */
+    min-height: 0;
 }
 
 .room-app.side-collapsed { grid-template-columns: minmax(0, 1fr); }
@@ -340,8 +348,35 @@
     background: #000;
 }
 
+/* Ustoz yolg'iz o'zi (qatnashchilar yo'q) bo'lsa — sahna "bo'sh qora
+   maydon" bo'lib qolmasin: yengil nuqtali fon va aniq yo'riqnoma. */
+.stage-hint.is-teacher-solo {
+    background:
+        radial-gradient(ellipse at 50% 42%, rgba(14, 116, 144, 0.16), transparent 62%),
+        #05070b;
+}
+
 .stage-hint h2 { margin: 0; font-size: 17px; color: #e5e7eb; font-weight: 700; }
 .stage-hint p { margin: 0; font-size: 12.5px; max-width: 420px; line-height: 1.6; }
+
+/* Ulashish havolasi (ustoz yolg'iz bo'lganda) — o'quvchilarni chaqirish */
+.stage-hint__share {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 6px;
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 12px;
+    background: #0891b2;
+    border: 1px solid #22d3ee;
+    color: #f0fdff;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.stage-hint__share[hidden] { display: none; }
+.stage-hint__share svg { width: 15px; height: 15px; }
 
 .stage-hint__avatar {
     width: 74px;
@@ -617,7 +652,16 @@
 }
 
 .pip .tile__label { font-size: 10.5px; padding: 3px 8px; max-width: calc(100% - 16px); }
-.pip .tile__label .tile__name { max-width: 110px; }
+/* Ism joyga qarab ellipsis bo'lsin; `max-width` qattiq cheklovi olib tashlandi
+   (96px PiP'da "t_gz_teacher" ham sig'masdi) */
+.pip .tile__label .tile__name {
+    max-width: none;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .pip .tile__role { font-size: 8px; padding: 1px 4px; }
 .pip .tile__toolbar { opacity: 1; transform: none; padding: 2px; }
 .pip__meter { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; height: 4px; }
@@ -1000,21 +1044,26 @@
 
 /* Planshet: yon panel pastga tushadi */
 @media (max-width: 960px) {
-    .live-room { overflow: auto; }
+    .live-room { overflow-y: auto; overflow-x: hidden; }
     .room-app {
         grid-template-columns: minmax(0, 1fr);
+        /* Banner bilan birga ham qolgan balandlikni egallaydi */
+        flex: 1 1 auto;
         height: auto;
-        min-height: 100dvh;
+        min-height: 0;
+        max-width: 100%;
     }
-    .room-main { gap: 8px; }
-    .stage { flex: none; height: 56vh; min-height: 300px; }
-    .room-side { max-height: none; }
+    .room-main { gap: 8px; min-width: 0; }
+    .stage { flex: none; height: 52dvh; min-height: 280px; }
+    .room-side { max-height: none; max-width: 100%; }
     .room-side.is-collapsed { display: none; }
-    .side-card--people { max-height: 340px; }
-    .side-card--chat { height: 320px; flex: none; }
+    .side-card--people { max-height: 40dvh; }
+    .side-card--chat { height: 44dvh; flex: none; min-height: 260px; }
     .pip { right: 10px; top: 52px; --pip-w: 140px; }
     .pip.is-maximized { width: 240px; }
     .stage.screen-mode .pip { left: 10px; top: 52px; }
+    /* Ekran rejimidagi strip — telefonda ham gorizontal scroll bo'lmasin */
+    .strip { flex-wrap: nowrap; max-width: 100%; }
 }
 
 /* ==========================================================================
@@ -1031,12 +1080,94 @@
        -> mobil uchun 2 ustun + `aspect-ratio: 4/3` va scroll.
    ========================================================================== */
 @media (max-width: 768px) {
+    /* ---- gorizontal skroll butunlay yo'q (talab) ---- */
+    html,
+    body.live-room { overflow-x: hidden; max-width: 100vw; }
+    .room-app,
+    .room-main,
+    .stage,
+    .room-side { max-width: 100%; min-width: 0; }
+
+    /* ---- yengil rejim: og'ir blur/shadow/animatsiyalar o'chiriladi ----
+       Telefon GPU'si uchun `backdrop-filter` eng qimmat operatsiya; u
+       olib tashlanadi va o'rniga qattiq fon qo'llanadi. Bu sahna FPS'ini
+       sezilarli oshiradi (qotishlar kamayadi). */
+    .room-header,
+    .room-controls,
+    .side-card,
+    .strip,
+    .stage-chip,
+    .tile__label,
+    .tile-btn,
+    .toast,
+    .media-banner,
+    .audio-hint {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+    }
+    .room-header, .room-controls { background: #0a0e16; }
+    .side-card { background: #0a0e16; }
+    .strip { background: #060a12; }
+    .stage-chip { background: #06140e; }
+    .tile__label, .tile-btn { background: #04080f; }
+    .toast { background: #0f172a; }
+
+    /* Og'ir soyalar va animatsiyalar o'chiriladi */
+    .pip { box-shadow: none; }
+    .tile { box-shadow: none !important; }
+    .tile.is-speaking { box-shadow: inset 0 0 0 2px rgba(34, 197, 94, 0.75) !important; }
+    .pill--live .pill__dot,
+    .mic-badge.is-live,
+    .stage-hint__dots span,
+    .toast { animation: none !important; }
+    .tile,
+    .pip,
+    .ctrl-btn,
+    .tile-btn,
+    .meter__fill,
+    .ctrl-btn__level-fill { transition: none !important; }
+    /* O'tish effektlari (hover translate) telefonda keraksiz */
+    .ctrl-btn:hover,
+    .tile-btn:hover { transform: none !important; }
+
     .room-app {
         padding: 6px;
         gap: 6px;
         /* iOS Safari pastki panel ostida qolmasin */
         padding-bottom: max(6px, env(safe-area-inset-bottom));
+        /* MUHIM (tuzatilgan xato): avval `height: auto; min-height: 100dvh`
+           edi — sahna 52dvh ni egallab, chat pastga chiqib ketardi va
+           sahifa scroll qilmasdi (chat input kesilib qolardi). Endi butun
+           xona bitta ekran ichida: sahna + boshqaruv + panel + chat.
+           Banner oqimda qoladi (`body` flex-ustun), shuning uchun
+           `flex: 1` — qolgan balandlikni oladi, 100dvh emas. */
+        flex: 1 1 auto;
+        height: auto;
+        max-height: none;
+        min-height: 0;
+        overflow: hidden;
     }
+    .room-main { min-height: 0; }
+
+    /* Ikki qator (sahna + panel) ekran balandligiga bo'linadi: 60/40.
+       `minmax(0, ...)` — mazmun balandlikni oshirib yubormasin. */
+    .room-app {
+        grid-template-rows: minmax(0, 1.35fr) minmax(0, 0.85fr);
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .stage {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+    }
+
+    /* Chat paneli qolgan balandlikni oladi va o'z ichida scroll qiladi */
+    .room-side {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden;
+    }
+    .side-card--chat { min-height: 0; }
 
     /* ---------- header ---------- */
     .room-header {
@@ -1050,13 +1181,14 @@
     .room-header__sub { display: none; }
     .room-header__actions { gap: 6px; }
 
-    /* Header'dagi tugmalar: faqat ikonka, lekin bosish maydoni 40x40 */
+    /* Header'dagi tugmalar: faqat ikonka, bosish maydoni 44x44 (talab) */
     .room-header__actions .ctrl-btn {
         padding: 0;
-        width: 40px;
-        height: 40px;
+        width: 44px;
+        height: 44px;
+        min-height: 44px;
         justify-content: center;
-        border-radius: 11px;
+        border-radius: 12px;
     }
     .room-header__actions .ctrl-btn span { display: none; }
     .room-header__actions .ctrl-btn svg { width: 18px; height: 18px; }
@@ -1064,29 +1196,71 @@
     .pill { padding: 4px 9px; font-size: 10px; }
     .room-header__actions .pill--count { display: none; }
 
-    /* ---------- sahna ---------- */
+    /* ---------- sahna ----------
+       Balandlik `vh` emas `dvh`: iOS Safari'da 100vh manzil satrini hisobga
+       olmaydi va pastki qism (chat) ekrandan chiqib ketadi. Ustoz PiP'i va
+       qatnashchilar to'ri sig'adigan ixcham balandlik. */
     .stage {
         height: auto;
         flex: 1 1 auto;
-        min-height: min(52vh, 420px);
-        max-height: 58vh;
+        min-height: min(44dvh, 360px);
+        max-height: 52dvh;
         border-radius: 14px;
     }
     .grid-layout { inset: 6px; gap: 6px; }
 
-    /* Telefonda ustoz PiP kichikroq va teparoqda */
+    /* Telefonda ustoz PiP kichikroq va teparoqda. O'lcham ism sig'adigan
+       darajada: 124px da "t_gz_teacher (Siz)" kabi yozuv kesilib qolardi.
+       `aspect-ratio: 4/3` saqlanadi (kamera oynasi cho'zilmasin). */
     .pip {
         right: 8px;
         top: 44px;
-        --pip-w: 104px;
-        width: 104px;
+        --pip-w: clamp(112px, 32vw, 132px);
+        width: var(--pip-w);
         border-radius: 10px;
     }
-    .pip.is-maximized { width: 168px; --pip-w: 168px; }
-    .pip .tile__label { font-size: 9.5px; padding: 2px 5px; }
-    .pip .tile__name { max-width: 62px; }
+    .pip.is-maximized { width: 180px; --pip-w: 180px; }
+    /* PiP yorlig'i: ICHIDA qolishi shart (`overflow: hidden` + `max-width
+       100%`), aks holda uzun ism PiP chegarasidan chiqib, tashqarida
+       "suzib" ko'rinadi. Ism 1 qator, ellipsis bilan. */
+    .pip .tile__label {
+        font-size: 9px;
+        padding: 2px 4px;
+        gap: 3px;
+        left: 3px;
+        right: 3px;
+        bottom: 3px;
+        max-width: calc(100% - 6px);
+        overflow: hidden;
+        white-space: nowrap;
+        line-height: 1.2;
+        box-sizing: border-box;
+    }
+    .pip .tile__label .tile__name {
+        max-width: none;
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        display: block;
+    }
     .pip .tile__role { display: none; }
     .pip .tile__toolbar { display: none; }
+    .pip .mic-badge { width: 13px; height: 13px; }
+    .pip .mic-badge svg { width: 8px; height: 8px; }
+
+    /* PiP ichidagi boshlang'ich harf doirasi — PiP tor, shuning uchun
+       kichikroq: katta doira ism yorlig'ini bosib, "bo'sh oyna"
+       ko'rinishini beradi. */
+    .pip .tile__placeholder span {
+        width: 34%;
+        max-width: 40px;
+        font-size: 13px;
+    }
+    .pip .tile__placeholder {
+        background: radial-gradient(circle at 50% 40%, rgba(22, 32, 51, 0.55), #07090e 75%);
+    }
 
     .stage.screen-mode .pip { left: 8px; top: 44px; right: auto; }
 
@@ -1120,17 +1294,42 @@
         width: 100%;
         min-width: 0;
         height: 48px;          /* barmoq uchun qulay maydon (44px+) */
+        min-height: 48px;
         padding: 0;
         justify-content: center;
         gap: 0;
-        border-radius: 11px;
-    }
-    .room-controls .ctrl-btn svg { width: 19px; height: 19px; }
-    /* Telefonда matn YASHIRILADI — faqat ikonka. `aria-label`/`title` qoladi. */
-    .room-controls .ctrl-btn > span:not(.ctrl-btn__icon):not(.ctrl-btn__level) {
-        display: none;
+        border-radius: 12px;
     }
     .room-controls .ctrl-btn svg { width: 20px; height: 20px; }
+    /* Telefonda matn YASHIRILADI — faqat ikonka. `aria-label`/`title` qoladi.
+       MUHIM (tuzatilgan xato): `.ctrl-btn__level` bu selektorda ISHLAMAYDI —
+       u `<span>` ning ichidagi element, o'zi emas. Shu sababli o'ram
+       yashirilmay qolib, matn bilan ustma-ust tushardi. To'g'ri yechim:
+       tugma ichidagi BARCHA span'larni yashirib, keyin keraklisini qaytarish. */
+    .room-controls .ctrl-btn > span { display: none; }
+    .room-controls .ctrl-btn > span.ctrl-btn__icon { display: inline-flex; }
+    /* Mikrofon tugmasidagi yashil daraja chizig'i — yupqa, pastda */
+    .room-controls .ctrl-btn > .ctrl-btn__level {
+        display: block;
+        position: absolute;
+        left: 6px;
+        right: 6px;
+        bottom: 3px;
+        width: auto;
+        height: 2.5px;
+        min-height: 0;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.10);
+        overflow: hidden;
+        pointer-events: none;
+    }
+    .room-controls .ctrl-btn > .ctrl-btn__level > .ctrl-btn__level-fill {
+        display: block;
+        height: 100%;
+        width: 0%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #16a34a, #4ade80);
+    }
 
     .ctrl-btn__level { height: 2.5px; }
 
@@ -1143,27 +1342,102 @@
     .side-card--people { max-height: 42vh; }
     .side-card--chat { height: 300px; }
 
-    .people-row { padding: 7px 8px; gap: 8px; }
-    .people-avatar { width: 30px; height: 30px; font-size: 11px; }
+    .people-row { padding: 7px 8px; gap: 8px; min-height: 48px; }
+    .people-avatar { width: 32px; height: 32px; font-size: 11px; }
     .people-name-text { font-size: 12.5px; }
-    .people-actions .tile-btn { width: 34px; height: 34px; }
+    /* Ustozning mute/kick tugmalari — barmoq bilan aniq bosish uchun 44px */
+    .people-actions .tile-btn { width: 44px; height: 44px; border-radius: 11px; }
+    .people-actions .tile-btn svg { width: 17px; height: 17px; }
 
     .chat-form input { font-size: 16px; } /* iOS avtomatik zoom bo'lmasin */
-    .chat-form .ctrl-btn { min-height: 42px; }
+    .chat-form .ctrl-btn { min-height: 44px; min-width: 44px; }
+
+    /* Chat/qatnashchilar paneli telefonda to'liq kenglikda va qulay balandlikda.
+       MUHIM: balandlik `vh` emas `dvh` — iOS Safari'da `vh` manzil satrini
+       hisobga olmaydi va chat pastki qismi ekrandan chiqib ketadi. */
+    .room-side { gap: 6px; }
+    .side-card--people { max-height: none; min-height: 0; flex: 1 1 45%; }
+    .side-card--chat { height: auto; min-height: 0; flex: 1 1 55%; }
+    .side-card__head { padding: 10px 12px; min-height: 44px; }
+    .side-card__head h2 { font-size: 14px; }
+    .people-list, .chat-list { -webkit-overflow-scrolling: touch; }
 
     .media-banner,
     .audio-hint {
+        /* Oddiy oqimda (fixed emas): `body.live-room` flex-ustun bo'lgani
+           uchun banner o'z joyini oladi, `.room-app` esa qolgan balandlikni
+           egallaydi — hech narsa bir-birini bosmaydi va chat ekranda qoladi. */
+        position: relative;
+        flex: 0 0 auto;
         margin: 6px 6px 0;
         padding: 7px 9px;
         font-size: 11.5px;
         border-radius: 10px;
         gap: 7px;
+        /* Bir qator: matn (2 qatorgacha) + ixcham, rangli tugma. */
+        flex-wrap: nowrap;
+        align-items: center;
+        max-width: none;
+        overflow: hidden;
+    }
+    .media-banner #mediaBannerText,
+    .audio-hint > span {
+        flex: 1 1 auto;
+        min-width: 0;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
     }
     .media-banner .ctrl-btn,
-    .audio-hint .ctrl-btn { padding: 6px 9px; font-size: 11.5px; min-height: 34px; }
+    .audio-hint .ctrl-btn {
+        flex: 0 0 auto;
+        margin-left: auto;
+        justify-content: center;
+        padding: 7px 12px;
+        font-size: 11.5px;
+        min-height: 40px;
+        background: #0891b2;
+        border-color: #22d3ee;
+        color: #f0fdff;
+        font-weight: 700;
+    }
+    .media-banner__icon,
+    .audio-hint > svg { display: none; }   /* joy bo'shatadi — matn ustuvor */
 
-    .toast-stack { bottom: 96px; max-width: calc(100vw - 20px); }
-    .toast { font-size: 12px; padding: 8px 12px; }
+    /* Toast: SAHNA ICHIDA, pastki qismida — chat paneli, boshqaruv
+       tugmalari va chat input'ni hech qachon to'smaydi. `position: fixed`
+       o'rniga sahna konteyneriga nisbatan mutlaq joylashuv (JS `#toastStack`
+       ni `.stage` ichiga ko'chiradi). */
+    .stage > .toast-stack,
+    .toast-stack {
+        position: absolute;
+        top: auto;
+        bottom: 10px;
+        left: 8px;
+        right: 8px;
+        transform: none;
+        z-index: 40;
+        width: auto;
+        height: max-content;
+        max-height: 45%;
+        max-width: none;
+        margin: 0;
+        pointer-events: none;
+        align-items: stretch;
+        justify-content: flex-end;
+        /* Eng yangi toast eng pastda — o‘rinlashuv barqaror qoladi. */
+        flex-direction: column-reverse;
+        gap: 6px;
+        overflow: hidden;
+    }
+    .toast {
+        font-size: 11.5px;
+        padding: 7px 11px;
+        max-width: 100%;
+    }
 }
 
 /* Kichik telefonlar (<= 420px) */
@@ -1171,14 +1445,32 @@
     .room-header__title h1 { max-width: 40vw; font-size: 12.5px; }
     .pill { padding: 3px 7px; font-size: 9px; letter-spacing: 0.03em; }
     .room-controls { gap: 5px; }
-    .room-controls .ctrl-btn { min-height: 44px; }
+    .room-controls .ctrl-btn { min-height: 46px; }
+    .room-header__actions .ctrl-btn { width: 42px; height: 42px; min-height: 42px; }
     .stage { min-height: 46vh; }
-    .pip { --pip-w: 88px; width: 88px; }
+    /* PiP o'lchami: 390px ekranda ham "ism (Siz)" sig'sin. 88px da
+       "t_gz_teacher" kesilib qolardi; `clamp` kichik telefonda ham
+       kafolatli kenglik beradi. */
+    .pip { --pip-w: clamp(112px, 34vw, 136px); width: var(--pip-w); }
+    .pip.is-maximized { --pip-w: 168px; width: 168px; }
     .strip .tile { flex: 0 0 84px; width: 84px; height: 56px; }
+    /* 375px ekranda grid 2 ustun bo'lsin (tile juda kichrayib ketmasin) */
+    .grid-layout { --cols: 2 !important; }
+
+    /* MUHIM (tuzatilgan xato): bu yerda AVVAL
+         `.toast-stack { bottom: max(8px, env(...)); }`
+       qoldig'i qolib ketgan edi — u KEYINROQ yozilgani uchun 768px blokidagi
+       `top: 132px`ni bosib ketardi. Natijada toast chat input ustiga tushib,
+       uni to'sardi. Toast joyi endi faqat BITTA joyda belgilanadi. */
+    .toast {
+        font-size: 11px;
+        padding: 6px 10px;
+        border-radius: 9px;
+    }
 }
 
 /* Yotgan (landscape) telefon: sahna balandroq bo'lsin */
 @media (max-width: 900px) and (orientation: landscape) and (max-height: 480px) {
-    .stage { min-height: 64vh; max-height: none; }
+    .stage { min-height: 0; max-height: none; }
     .room-controls .ctrl-btn { min-height: 40px; }
 }

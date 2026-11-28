@@ -20,7 +20,15 @@
                     </p>
                     <span class="mt-4 inline-flex rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-slate-200">
                         Tajriba: {{ teacher.experience_years }} yil
-                    </span>
+                    </span>{% if teacher.live_lesson_list %}
+                    <div class="mt-4 space-y-2 border-t border-white/10 pt-4 text-left">
+                        <div class="text-[10px] font-semibold uppercase tracking-[0.2em] text-rose-200">Jonli darslar</div>{% for lesson in teacher.live_lesson_list %}
+                        <a href="{% url 'online_urgat:join_live_lesson' lesson.id %}"
+                            class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold min-h-[44px] {% if lesson.is_live %}border-rose-400/30 bg-rose-500/10 text-rose-100 hover:bg-rose-500/20{% else %}border-white/10 bg-white/5 text-slate-200 hover:bg-white/10{% endif %}">
+                            <span class="truncate">{{ lesson.title }}</span>
+                            <span class="shrink-0 text-[10px] uppercase tracking-[0.14em]">{% if lesson.is_live %}Jonli{% else %}Kutilyapti{% endif %}</span>
+                        </a>{% endfor %}
+                    </div>{% endif %}
                 </article>{% endfor %}
         </div>{% else %}
         <div class="glass-soft rounded-[24px] p-6 text-slate-300">

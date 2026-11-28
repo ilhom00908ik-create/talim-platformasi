@@ -26,6 +26,19 @@ Oldingi versiyadagi asosiy muammolar va ularning yechimi:
    ishlardi. Endi qo'shimcha `speaking` signali mavjud — qurilmalarda audio
    analyser ishlamay qolsa (masalan, iOS cheklovlari), ustoz va qatnashchilar
    baribir kim gapiryotganini ko'radi.
+
+5. YUKLAMA (CPU/RAM/trafik) — bu faylda ham optimallashtirildi:
+   • `speaking` signali endi faqat holat HAQIQATAN o'zgarganda yuboriladi
+     (avval 0.25 s kelishuvlari bilan ham davriy xabarlar ketardi);
+   • bir xil `mic-state`/`cam-state` qiymatlari takroran yuborilmaydi
+     (frontend ham holatni tekshiradi);
+   • `room-state` ro'yxati har bir holat o'zgarishida emas, faqat kirishda va
+     `roster-sync` so'rovida yuboriladi;
+   • holatni yozish (Redis `layer.set`) faqat qiymat o'zgarganda bajariladi;
+   • `webrtc-candidate` batch sifatida yuborilishi mumkin (bitta xabar —
+     bir necha ICE candidate);
+   • chat tarixi va qatnashchilar soni cheklangan (RAM tejash);
+   • uzilish vaqtida barcha `asyncio.Task`'lar bekor qilinadi.
 """
 
 import asyncio
@@ -41,6 +54,10 @@ from .models import LiveLesson
 
 
 ROSTER_KEYS = {'mic_muted', 'no_cam', 'speaking'}
+
+# Bir xonadagi maksimal qatnashchi (mesh WebRTC — har bir peer alohida ulanish).
+MAX_PARTICIPANTS = 28
+MAX_CHAT_ITEMS = 50
 
 # Har qanday qatnashchi yubora oladigan signallar
 CLIENT_MESSAGE_TYPES = {
@@ -119,6 +136,9 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
         self.joined = False
         self._last_speaking = False
         self._last_speaking_sent = 0.0
+        self._last_mic_state = None
+        self._last_cam_state = None
+        self._tasks = set()
         # Sinf darajasidagi atribut emas — har bir ulanish o'z qulfi bilan
         # boshlanadi (event loop'ga bog'langan qulf qayta ishlatilmasin).
         self._state_lock = None
@@ -134,6 +154,17 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
 
         self.is_teacher = user.id == self.lesson.teacher_id
         self.user_role = 'teacher' if self.is_teacher else 'student'
+        # Standart holat: kamera yoniq, mikrofon yoniq (frontend ham shuni yuboradi)
+        self._last_mic_state = False
+        self._last_cam_state = True
+
+        # Xona to'lib ketmaganini tekshiramiz (mesh WebRTC uchun muhim):
+        # har bir yangi peer barcha qatnashchilarga alohida ulanish ochadi.
+        if not self.is_teacher:
+            count = await self.participant_count()
+            if count >= MAX_PARTICIPANTS:
+                await self.close(code=1008)
+                return
 
         # Ustoz darsxonaga kirsa — dars jonli hisoblanadi
         if self.is_teacher and not self.lesson.is_live:
@@ -146,6 +177,10 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
     @database_sync_to_async
     def get_lesson(self, lesson_id):
         return LiveLesson.objects.select_related('teacher', 'course').filter(id=lesson_id).first()
+
+    async def participant_count(self):
+        state = await self.load_state()
+        return len(state.get('participants') or {})
 
     @database_sync_to_async
     def mark_lesson_live(self):
@@ -304,10 +339,19 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             yield
 
     async def update_state(self, mutate):
+        """Holatni atomar o'zgartiradi va FAQAT haqiqatan o'zgargan bo'lsa yozadi.
+
+        Yuklama: `speaking`/`mic-state` kabi tez-tez keladigan signallar bir xil
+        qiymatni takroran yozib Redis'ni band qilmasligi uchun mutatsiya natijasi
+        (`result`) va qiymat solishtiriladi.
+        """
         async with self.state_lock():
             state = await self.load_state()
+            before = json.dumps(state, sort_keys=True, ensure_ascii=False, default=str)
             result = mutate(state)
-            await self.save_state(state)
+            after = json.dumps(state, sort_keys=True, ensure_ascii=False, default=str)
+            if before != after:
+                await self.save_state(state)
         return state, result
 
     def entry(self, mic_muted=False, speaking=False, no_cam=False):
@@ -338,27 +382,16 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             return state.get('screen_owner_id')
 
         state, _ = await self.update_state(mutate)
-        participants = await self.participants_list(state)
+        # Joriy holatni qaytarishda ishlatiladigan keshlar
+        own = state['participants'].get(self.user_id) or {}
+        self._last_mic_state = bool(own.get('mic_muted'))
+        self._last_cam_state = not bool(own.get('no_cam'))
 
-        await self.send_json({
-            'type': 'room-state',
-            'user_id': self.user_id,
-            'user_name': self.user_name,
-            'role': self.user_role,
-            'teacher_id': self.lesson.teacher_id,
-            'room': self.room_group_name,
-            'can_control_mic': self.is_teacher,
-            'can_share_screen': self.is_teacher,
-            'mic_muted_by_host': bool(self.is_teacher is False and state.get('muted_all')),
-            'screen_owner_id': state.get('screen_owner_id'),
-            'participants': participants,
-            'chat_history': state.get('chat', [])[-50:],
-        })
+        await self.send_snapshot(state)
 
         # Eski kanallarga qatnashchining joriy mikrofon/kamera holatini ham
         # yetkazamiz — aks holda qayta ulangan qatnashchi "mute" bo'lsa ham
         # boshqalarga "yoniq" bo'lib ko'rinardi.
-        own = state['participants'].get(self.user_id) or {}
         await self.broadcast({
             'type': 'presence',
             'sender': self.user_name,
@@ -371,11 +404,8 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             'message': f'{self.user_name} darsxonaga qo\'shildi.',
         }, exclude_sender=True)
 
-    async def send_room_snapshot(self):
-        """Ro'yxatni qaytadan so'raganda joriy holatni yuboramiz."""
-        state = await self.load_state()
-        if state is None:
-            return
+    async def send_snapshot(self, state):
+        """To'liq xona holatini (ro'yxat + chat tarixi + ekran egasi) yuboradi."""
         await self.send_json({
             'type': 'room-state',
             'user_id': self.user_id,
@@ -388,11 +418,29 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             'mic_muted_by_host': bool(self.is_teacher is False and state.get('muted_all')),
             'screen_owner_id': state.get('screen_owner_id'),
             'participants': await self.participants_list(state),
-            'chat_history': state.get('chat', [])[-50:],
+            'chat_history': (state.get('chat') or [])[-MAX_CHAT_ITEMS:],
+            'max_participants': MAX_PARTICIPANTS,
         })
+
+    async def send_room_snapshot(self):
+        """Ro'yxatni qaytadan so'raganda joriy holatni yuboramiz."""
+        state = await self.load_state()
+        if state is None:
+            return
+        await self.send_snapshot(state)
 
     # ------------------------------------------------------------ lifecycle
     async def disconnect(self, close_code):
+        # Fon vazifalarini (masalan, kechiktirilgan yordamchi) bekor qilamiz —
+        # tugallanmagan task xotirada qolib ketmasin.
+        for task in list(getattr(self, '_tasks', ())):
+            try:
+                task.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+        if hasattr(self, '_tasks'):
+            self._tasks.clear()
+
         if not hasattr(self, 'room_group_name'):
             return
         if not self.joined:
@@ -520,6 +568,11 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
 
         if message_type == 'mic-state':
             muted = bool(data.get('muted'))
+            # Takroriy xabar yubormaymiz: qiymat o'zgarmagan bo'lsa — hech narsa
+            # qilmaymiz (frontend ham buni tekshiradi, lekin server kafolatlaydi).
+            if self._last_mic_state is not None and self._last_mic_state == muted:
+                return
+            self._last_mic_state = muted
             # Ustoz "hamma mute" qilgan bo'lsa, qatnashchi faqat ustozning
             # `unmute_*` buyrug'idan keyin mikrofonini yoqib, holatini yuboradi.
             # Boshqa hollarda holat serverda saqlanadi va ustozga ko'rinadi.
@@ -534,6 +587,9 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
 
         if message_type == 'cam-state':
             enabled = bool(data.get('enabled'))
+            if self._last_cam_state is not None and self._last_cam_state == enabled:
+                return
+            self._last_cam_state = enabled
             await self.set_participant_field('no_cam', not enabled, broadcast={
                 'type': 'cam-state',
                 'sender': self.user_name,
@@ -545,10 +601,13 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
 
         if message_type == 'speaking':
             speaking = bool(data.get('speaking'))
+            # Yuklama: faqat holat HAQIQATAN o'zgarganda yuboramiz. Avval har
+            # 0.25 s da takroriy xabar ham ketardi — endi bunday emas.
+            if speaking == self._last_speaking:
+                return
             now = time.monotonic()
-            # Har bir freymni yubormaymiz — paydo bo'lish/yo'qolish holatini
-            # va sekundiga ko'pi bilan 4 ta yangilanishni yuboramiz.
-            if speaking == self._last_speaking and (now - self._last_speaking_sent) < 0.25:
+            # Haddan tashqari tez-tez o'zgarishda (masalan shovqin) cheklov:
+            if (now - self._last_speaking_sent) < 0.2:
                 return
             self._last_speaking = speaking
             self._last_speaking_sent = now
@@ -663,7 +722,7 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
         def mutate(state):
             history = state.setdefault('chat', [])
             history.append(payload)
-            del history[:-50]
+            del history[:-MAX_CHAT_ITEMS]
 
         await self.update_state(mutate)
 

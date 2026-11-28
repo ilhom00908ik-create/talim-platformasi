@@ -10,10 +10,11 @@
             <div class="mb-4 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-100">{{ error }}</div>{% endif %}
 
         <form method="POST" class="space-y-4">{% csrf_token %}
+            <input type="hidden" name="next" value="{{ next|default:'' }}">
 
             <div>
                 <label class="mb-2 block text-sm font-medium text-slate-200">Foydalanuvchi nomi</label>
-                <input type="text" name="username" class="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/80" placeholder="Username" required>
+                <input type="text" name="username" value="{{ username|default:'' }}" class="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/80" placeholder="Username" required>
             </div>
 
             <div>

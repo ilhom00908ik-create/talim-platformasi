@@ -1,15 +1,16 @@
 """Telegram orqali xabar/kod yuborish uchun yagona xizmat qatlami.
 
 Nega kerak: ro'yxatdan o'tish kodi avval faqat email/konsolga chiqardi.
-Endi kod **Telegram bot orqali to'g'ridan-to'g'ri foydalanuvchiga** boradi.
+Endi kod **faqat adminning Telegram botiga** (`ADMIN_TELEGRAM_ID`) boradi.
 
 Ishlash tartibi:
-  1. Foydalanuvchi saytda Telegram username'ini kiritadi (@ali yoki ali).
+  1. Foydalanuvchi saytda ro'yxatdan o'tish formasini to'ldiradi.
   2. `create_link_token()` bir martalik token yaratib `TelegramUserLink` ga yozadi.
   3. Sayt foydalanuvchiga `https://t.me/<bot>?start=<token>` havolasini ko'rsatadi.
   4. Foydalanuvchi havolani bosadi -> bot `/start <token>` ni qabul qilib
      `chat_id` ni bazaga yozadi.
-  5. `send_verification_code()` endi o'sha `chat_id` ga kodni yuboradi.
+  5. MUHIM: tasdiqlash kodi foydalanuvchining o'ziga EMAS, faqat ADMINning
+     Telegramiga (`ADMIN_TELEGRAM_ID`) yuboriladi — `send_code_to_admin()`.
 
 Barcha tarmoq chaqiruvlari `requests` orqali SINXRON bajariladi; async
 kontekstda (bot ichida) `asend_*` variantlaridan foydalaning.
@@ -248,24 +249,72 @@ def send_verification_code(chat_id, code, purpose='register'):
 
 
 # --------------------------------------------------------------------------
-# Yuqori daraja: foydalanuvchiga kod yuborish
+# Yuqori daraja: kodni ADMINga yuborish
 # --------------------------------------------------------------------------
-def send_code_to_user(user, code, purpose='register'):
-    """Foydalanuvchining Telegramiga kod yuboradi.
+def admin_chat_ids():
+    """Admin chat ID'lari ro'yxati (`ADMIN_TELEGRAM_ID`, vergul bilan bir nechta)."""
+    raw = getattr(settings, 'ADMIN_TELEGRAM_ID', '') or ''
+    ids = []
+    for part in str(raw).replace(';', ',').split(','):
+        part = part.strip()
+        if part.lstrip('-').isdigit():
+            ids.append(int(part))
+    return ids
+
+
+def send_code_to_admin(code, username='', contact='', channel='', telegram_username=''):
+    """Ro'yxatdan o'tish tasdiqlash kodini FAQAT adminning Telegramiga yuboradi.
+
+    Telegram API `{admin_chat_id}` joy egallovchisini qo'llab-quvvatlamaydi, shu
+    sababli haqiqiy `chat_id` har bir admin uchun alohida qo'yiladi.
 
     Qaytaradi: (sent: bool, reason: str)
-      reason — 'sent' | 'not_linked' | 'not_configured' | 'failed'
+      reason — 'sent' | 'not_configured' | 'no_admin' | 'failed'
     """
     if not is_configured():
         return False, 'not_configured'
 
-    link = TelegramUserLink.objects.filter(user=user).first()
-    if link is None or not link.chat_id:
-        return False, 'not_linked'
+    ids = admin_chat_ids()
+    if not ids:
+        logger.warning('ADMIN_TELEGRAM_ID sozlanmagan — kod admin botiga yuborilmadi.')
+        return False, 'no_admin'
 
-    if send_verification_code(link.chat_id, code, purpose=purpose):
-        return True, 'sent'
-    return False, 'failed'
+    if channel == 'email':
+        channel_label = 'Email'
+    elif channel == 'telegram':
+        channel_label = 'Telegram username'
+    else:
+        channel_label = 'Telefon'
+
+    lines = [
+        '🔐 <b>Yangi ro\'yxatdan o\'tish kodi</b>',
+        '',
+        f'Kod: <code>{code}</code>',
+        f'Foydalanuvchi nomi: <code>{username or "-"}</code>',
+        f'Kiritilgan qayd: <code>{contact or "-"}</code>',
+        f'Kanali: {channel_label}',
+    ]
+    if telegram_username:
+        lines.append(f'Telegram: @{normalize_telegram_username(telegram_username) or telegram_username}')
+    lines += ['', 'Kod 10 daqiqa amal qiladi. Kodni faqat tasdiqlanayotgan foydalanuvchiga ayting.']
+    text = '\n'.join(lines)
+
+    sent_any = False
+    for chat_id in ids:
+        if send_message(chat_id, text, parse_mode='HTML'):
+            sent_any = True
+
+    return (True, 'sent') if sent_any else (False, 'failed')
+
+
+def send_code_to_user(user, code, purpose='register'):
+    """Foydalanuvchining o'ziga kod endi yuborilmaydi (kod faqat adminga boradi).
+
+    Moslik uchun saqlangan: chaqiruvchilar (bot/views) shu funksiya nomi bilan
+    ishlashi mumkin, ammo haqiqiy yuborish `send_code_to_admin()` orqali bo'ladi.
+    Qaytaradi: (sent: bool, reason: str) — 'sent' | 'not_configured' | 'no_admin' | 'failed'.
+    """
+    return send_code_to_admin(code, username=getattr(user, 'username', '') or '')
 
 
 def user_has_telegram(user):
@@ -296,4 +345,13 @@ async def asend_verification_code(chat_id, code, purpose='register'):
 
     return await sync_to_async(send_verification_code, thread_sensitive=False)(
         chat_id, code, purpose=purpose
+    )
+
+
+async def asend_code_to_admin(code, username='', contact='', channel='', telegram_username=''):
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(send_code_to_admin, thread_sensitive=False)(
+        code, username=username, contact=contact, channel=channel,
+        telegram_username=telegram_username,
     )

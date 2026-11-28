@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Kirish</title>
+    <link rel="icon" href="/favicon.ico?v=2">
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
         body {
@@ -56,6 +57,8 @@
                 </div>{% endif %}
 
             <form method="post" action="">{% csrf_token %}
+                {# `?next=` login'dan keyin saqlanadi (jonli darsga qaytish uchun) #}
+                <input type="hidden" name="next" value="{{ next|default:'' }}">
                 <div class="field">{{ form.as_p }}
                 </div>
                 <button type="submit" class="mt-4 w-full rounded-2xl bg-gradient-to-r from-cyan-500 to-violet-500 px-4 py-3 font-bold text-white shadow-lg shadow-cyan-500/20 hover:opacity-95">

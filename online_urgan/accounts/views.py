@@ -1,6 +1,6 @@
 import random
 import re
-import secrets
+import logging
 from datetime import timedelta
 
 from django.conf import settings
@@ -25,6 +25,8 @@ from online_urgat.views import (
 from . import telegram_service
 from .models import TelegramUserLink, UserProfile
 
+logger = logging.getLogger(__name__)
+
 
 # Rol va kabinetga yo'naltirish — bitta joyda, online_urgat mantiqi bilan bir xil.
 def user_is_approved_teacher(user):
@@ -44,14 +46,46 @@ def landing_url_name_for(user):
 
 def _next_url(request, fallback_name):
     """?next= parametridan xavfsiz (external bo'lmagan) manzilni olish."""
-    next_url = request.POST.get('next') or request.GET.get('next')
+    next_url = _raw_next(request)
     if next_url and url_has_allowed_host_and_scheme(
         next_url,
         allowed_hosts={request.get_host()},
         require_https=request.is_secure(),
     ):
         return next_url
-    return redirect(fallback_name).url
+    # Fallback har doim manzil (str) bo'lishi shart: yanglish yozilgan URL
+    # (masalan `/online-urgat/l=/...`) 404 bermasin.
+    return reverse(fallback_name)
+
+
+def _raw_next(request):
+    """`next` qiymatini GET/POST dan oladi (shablon <input hidden> uchun).
+
+    MUHIM: `django.contrib.auth` login'ni `?next=...` bilan so'raganda Django
+    `REDIRECT_FIELD_NAME`ni qo'shadi. URL noto'g'ri shakllanib `l=` bo'lib
+    qolgan holatlar ham shu yerda tozalanadi — qiymat `http://host/` bilan
+    boshlanmasa, faqat yo'l qismi (path) qoladi.
+    """
+    value = request.POST.get('next') or request.GET.get('next') or ''
+    value = (value or '').strip()
+    if not value:
+        return ''
+    if '://' in value:
+        try:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(value)
+            value = parsed.path or '/'
+            if parsed.query:
+                value += '?' + parsed.query
+        except ValueError:
+            return ''
+    if not value.startswith('/'):
+        return ''
+    # `//evil.com/...` kabi protocol-relative manzillarni rad etamiz
+    if value.startswith('//'):
+        return ''
+    return value
 
 
 def _normalize_phone(value):
@@ -192,20 +226,54 @@ def _get_platform_stats():
     }
 
 
-def home_view(request):
-    tests = (
+def _visible_tests_queryset():
+    """Bosh sahifa/darslik uchun ko'rinadigan testlar.
+
+    MUAMMO: avvalgi filtr `teacher__teacherapplication__is_approved=True`
+    (JOIN) edi — superuser/admin tomonidan yaratilgan, arizasi bo'lmagan
+    o'qituvchining testlari hamda tasdiqlangan, lekin ariza yozuvi
+    bog'lanmagan holatlar butunlay yashirin qolardi ("testlar ko'rinmaydi").
+
+    YECHIM: e'lon qilingan testlar + savoli bor testlar ko'rsatiladi;
+    ariza bo'yicha filtr LEFT JOIN sifatida (`~Q(teacherapplication__isnull=True)`
+    istisnosi bilan) qo'llanadi, ya'ni ariza yozuvi mavjud bo'lib tasdiqlanmagan
+    bo'lsa — yashiriladi, arizasi umuman yo'q bo'lsa — ko'rinadi.
+    """
+    from django.db.models import Count, Q
+
+    return (
         Test.objects
-        .filter(is_published=True, teacher__teacherapplication__is_approved=True)
+        .filter(is_published=True)
+        .exclude(teacher__teacherapplication__is_approved=False)
+        .annotate(_questions_total=Count('questions'))
+        .filter(_questions_total__gt=0)
         .select_related('teacher')
         .order_by('-created_at')
     )
 
-    live_lessons = (
+
+def _visible_live_lessons(user=None):
+    """Faol (yoki o'qituvchining o'zi uchun kutilayotgan) jonli darslar.
+
+    Faol darslar BARCHA autentifikatsiya qilingan foydalanuvchilarga ko'rinadi
+    va ular `join_live_lesson` orqali xonaga kira oladi.
+    """
+    from django.db.models import Q
+
+    lessons = (
         LiveLesson.objects
-        .filter(is_live=True)
-        .select_related('teacher')
-        .order_by('-started_at')
+        .select_related('teacher', 'course')
+        .order_by('-started_at', '-created_at')
     )
+    if user is not None and getattr(user, 'is_authenticated', False):
+        return lessons.filter(Q(is_live=True) | Q(teacher=user))
+    return lessons.filter(is_live=True)
+
+
+def home_view(request):
+    tests = _visible_tests_queryset()
+
+    live_lessons = _visible_live_lessons(request.user)
 
     attempts = []
     stats = _get_user_stats(request.user)
@@ -249,44 +317,30 @@ def _registration_channel(contact):
     return 'phone'
 
 
-def _deliver_reg_code(request, channel, contact, code):
-    """Kodni kanalga qarab yuboradi. (delivered: bool, message: str) qaytaradi.
+def _deliver_reg_code(request, channel, contact, code, username=''):
+    """Tasdiqlash kodini yuboradi. (delivered: bool, message: str) qaytaradi.
 
-    Ustuvorlik: agar foydalanuvchi Telegramini bog'lagan bo'lsa — kod HAR DOIM
-    Telegramga boradi (email/SMS'dan qat'i nazar).
+    Kod FAQAT adminning Telegram botiga (`ADMIN_TELEGRAM_ID`) yuboriladi —
+    foydalanuvchining o'ziga hech qachon yuborilmaydi. Foydalanuvchi kodni
+    administrator bilan bog'lanib oladi.
+
+    Qaytaradi: `(True, '')` — kod adminga yuborildi,
+               `(False, 'admin_unavailable')` — admin chat sozlanmagan/xato.
     """
-    # 1) Tasdiqlangan Telegram bog'lanishi bo'lsa — birinchi navbatda o'sha
-    user = _find_user_by_contact(contact)
-    if user is not None:
-        sent, _reason = telegram_service.send_code_to_user(user, code)
-        if sent:
-            return True, 'Telegramingizga tasdiqlash kodi yuborildi.'
+    delivered, reason = telegram_service.send_code_to_admin(
+        code,
+        username=username,
+        contact=contact,
+        channel=channel,
+        telegram_username=telegram_service.normalize_telegram_username(contact),
+    )
+    if delivered:
+        return True, ''
 
-    # 2) Email
-    if channel == 'email':
-        try:
-            send_mail(
-                subject='Online Urgan - Tasdiqlash kodi',
-                message=f"Sizning ro'yxatdan o'tish uchun tasdiqlash kodingiz: {code}",
-                from_email=None,
-                recipient_list=[contact],
-                fail_silently=True,
-            )
-            return True, f'{contact} manziliga tasdiqlash kodi yuborildi.'
-        except Exception as exc:  # noqa: BLE001
-            print(f'Email yuborishda xatolik: {exc}')
-            return False, 'Email yuborilmadi. Telegram orqali ro\'yxatdan o\'tishni sinab ko\'ring.'
-
-    # 3) Telegram username — bot hali bog'lanmagan bo'lsa kodni SMS/console'ga
-    #    yozamiz va foydalanuvchidan botga o'tishni so'raymiz.
-    if channel == 'telegram':
-        if not telegram_service.is_configured():
-            return False, 'Telegram bot sozlanmagan. Email yoki telefon raqamdan foydalaning.'
-        return False, 'telegram_pending'
-
-    # 4) Telefon — SMS shlyuzi yo'q, kod konsolga (server logiga) chiqadi
-    print(f'\n[SMS -> {contact}] {code}\n')
-    return True, ''
+    # Tasdiqlash kodi LOG'GA YOZILMAYDI (xavfsizlik + shovqin): faqat sabab
+    # qisqa WARNING sifatida qayd etiladi.
+    logger.warning('Ro\'yxatdan o\'tish kodi adminga yuborilmadi (%s): %s', contact, reason)
+    return False, 'admin_unavailable'
 
 
 def _reg_context(step, **extra):
@@ -345,22 +399,8 @@ def register_view(request):
             request.session['reg_contact'] = phone_or_email
             request.session['reg_channel'] = channel
 
-            delivered, message = _deliver_reg_code(request, channel, phone_or_email, code)
-
-            if message == 'telegram_pending':
-                # Telegram kanali tanlandi, lekin bot hali bog'lanmagan:
-                # foydalanuvchiga `t.me/...?start=` havolasini ko'rsatamiz.
-                link_token = secrets.token_urlsafe(16)[:32]
-                request.session['reg_link_token'] = link_token
-                request.session['reg_telegram_pending'] = True
-                return render(request, 'accounts/register.html', _reg_context(
-                    'link_telegram',
-                    username=username,
-                    phone_or_email=phone_or_email,
-                    telegram_username=telegram_service.normalize_telegram_username(phone_or_email),
-                    link_token=link_token,
-                    start_url=telegram_service.start_link_url(link_token),
-                ))
+            # Kod faqat adminning Telegram botiga yuboriladi.
+            delivered, message = _deliver_reg_code(request, channel, phone_or_email, code, username=username)
 
             return render(request, 'accounts/register.html', _reg_context(
                 'verify_code',
@@ -369,7 +409,6 @@ def register_view(request):
                 channel=channel,
                 delivered=delivered,
                 code_message=message,
-                bot_username=telegram_service.bot_username(),
             ))
 
         elif action == 'verify_code':
@@ -415,6 +454,7 @@ def register_view(request):
         elif action == 'resend_code':
             contact = request.session.get('reg_contact')
             channel = request.session.get('reg_channel') or 'phone'
+            username = request.session.get('reg_username') or ''
             if not contact:
                 return redirect('register')
 
@@ -423,50 +463,15 @@ def register_view(request):
             request.session['reg_code_sent_at'] = int(timezone.now().timestamp())
             request.session['reg_attempts'] = 0
 
-            delivered, message = _deliver_reg_code(request, channel, contact, code)
+            delivered, message = _deliver_reg_code(request, channel, contact, code, username=username)
             return render(request, 'accounts/register.html', _reg_context(
                 'verify_code',
-                username=request.session.get('reg_username'),
+                username=username,
                 phone_or_email=contact,
                 channel=channel,
                 delivered=delivered,
-                code_message=message if message != 'telegram_pending' else 'Kod yuborilmadi.',
-                info='Yangi kod yuborildi.' if delivered else None,
-            ))
-
-        elif action == 'check_telegram_link':
-            # `link_telegram` bosqichida: bot `/start`ni qabul qilib chat_id'ni
-            # yozgan bo'lsa — shu yerda aniqlanadi va kod Telegramga ketadi.
-            token = request.session.get('reg_link_token')
-            link = telegram_service.find_link_by_token(token) if token else None
-            if link is None or not link.chat_id:
-                return render(request, 'accounts/register.html', _reg_context(
-                    'link_telegram',
-                    username=request.session.get('reg_username'),
-                    phone_or_email=request.session.get('reg_contact'),
-                    telegram_username=telegram_service.normalize_telegram_username(
-                        request.session.get('reg_contact') or ''),
-                    link_token=token or '',
-                    start_url=telegram_service.start_link_url(token or ''),
-                    error='Telegram hali ulanmadi. Botni ochib "Start"ni bosing va qayta urinib ko\'ring.',
-                ))
-
-            code = request.session.get('reg_code') or str(random.randint(100000, 999999))
-            request.session['reg_code'] = code
-            request.session['reg_code_sent_at'] = int(timezone.now().timestamp())
-            request.session['reg_attempts'] = 0
-            request.session.pop('reg_link_token', None)
-            request.session.pop('reg_telegram_pending', None)
-
-            sent = telegram_service.send_verification_code(link.chat_id, code)
-            return render(request, 'accounts/register.html', _reg_context(
-                'verify_code',
-                username=request.session.get('reg_username'),
-                phone_or_email=link.username or request.session.get('reg_contact'),
-                channel='telegram',
-                delivered=sent,
-                code_message='Tasdiqlash kodi Telegram botga yuborildi.',
-                error=None if sent else 'Kod yuborilmadi. Qayta urinib ko\'ring.',
+                code_message=message,
+                info='Yangi kod adminga yuborildi.' if delivered else None,
             ))
 
     return render(request, 'accounts/register.html', _reg_context('initial'))
@@ -509,24 +514,15 @@ def register_password_view(request):
             is_verified=True,
         )
 
-        # Telegram bog'lanishi: kod `link_telegram` bosqichida tasdiqlangan
-        # bo'lsa yozuv allaqachon chat_id bilan mavjud — uni userga bog'laymiz.
-        link_token = request.session.get('reg_link_token')
-        pending_link = telegram_service.find_link_by_token(link_token) if link_token else None
-        if pending_link is not None and pending_link.chat_id:
-            pending_link.user = user
-            pending_link.is_verified = True
-            pending_link.link_token = ''
-            pending_link.save(update_fields=['user', 'is_verified', 'link_token', 'updated_at'])
-        else:
-            telegram_username = ''
-            if telegram_service.looks_like_telegram(phone_or_email):
-                telegram_username = telegram_service.normalize_telegram_username(phone_or_email)
-            telegram_service.create_link_token(user, telegram_username)
+        # Telegram bog'lanishi: endi kod admin botiga boradi, lekin foydalanuvchining
+        # o'z chatini keyinchalik bog'lash uchun bir martalik token yaratamiz.
+        telegram_username = ''
+        if telegram_service.looks_like_telegram(phone_or_email):
+            telegram_username = telegram_service.normalize_telegram_username(phone_or_email)
+        telegram_service.create_link_token(user, telegram_username)
 
         for key in ['reg_username', 'reg_contact', 'reg_code', 'register_step',
-                    'reg_code_sent_at', 'reg_attempts', 'reg_channel',
-                    'reg_link_token', 'reg_telegram_pending']:
+                    'reg_code_sent_at', 'reg_attempts', 'reg_channel']:
             if key in request.session:
                 del request.session[key]
 
@@ -538,7 +534,9 @@ def register_password_view(request):
 
 def login_view(request):
     if request.user.is_authenticated:
-        return redirect(landing_url_name_for(request.user))
+        # Kirgan foydalanuvchi `?next=` bilan login sahifasiga qaytsa ham
+        # uni to'g'ri manzilga (dars xonasi va h.k.) yuboramiz.
+        return redirect(_next_url(request, landing_url_name_for(request.user)))
 
     if request.method == 'POST':
         username = (request.POST.get('username') or '').strip()
@@ -555,26 +553,31 @@ def login_view(request):
                 return render(request, 'accounts/login.html', {
                     'error': 'Maxfiy kalit xato!',
                     'username': username,
+                    'next': _raw_next(request),
                 })
 
             if user.is_active is False:
                 return render(request, 'accounts/login.html', {
                     'error': 'Bu hisob bloklangan.',
                     'username': username,
+                    'next': _raw_next(request),
                 })
 
             login(request, user)
 
             # Parol to'g'ri bo'lsa ham, faqat ustoz bo'lsa ustoz kabinetiga
             # yo'naltiriladi — o'quvchilar o'z dashboardlarida qoladi.
+            # `?next=` berilgan bo'lsa (masalan, /online-urgat/live/2/join/)
+            # aynan shu manzilga qaytariladi.
             return redirect(_next_url(request, landing_url_name_for(user)))
 
         return render(request, 'accounts/login.html', {
             'error': 'Foydalanuvchi nomi yoki parol xato!',
             'username': username,
+            'next': _raw_next(request),
         })
 
-    return render(request, 'accounts/login.html')
+    return render(request, 'accounts/login.html', {'next': _raw_next(request)})
 
 
 def logout_view(request):
@@ -594,9 +597,16 @@ def dashboard_view(request):
         .order_by('-submitted_at')[:10]
     )
 
+    # O'quvchi kabinetida ham yaratilgan testlar va faol jonli darslar
+    # ko'rinadi — aks holda ular faqat bosh sahifada topilardi.
+    available_tests = _visible_tests_queryset()[:9]
+    live_lessons = _visible_live_lessons(request.user)[:6]
+
     return render(request, 'accounts/dashboard.html', {
         'attempts': attempts,
         'stats': _get_user_stats(request.user),
+        'available_tests': available_tests,
+        'live_lessons': live_lessons,
     })
 
 
@@ -668,7 +678,7 @@ def forgot_password_view(request):
                     )
                     sent = True
                 except Exception as exc:
-                    print(f"Email yuborishda xatolik: {exc}")
+                    logger.warning('Tiklash emailini yuborishda xatolik: %s', exc)
             success_msg = (
                 "Ma'lumotlar profilingizga tegishli manzilga yuborildi!"
                 if sent
@@ -691,11 +701,33 @@ def kurslar_view(request):
 
 
 def oqituvchilar_view(request):
-    teachers = (
+    from collections import defaultdict
+
+    teachers = list(
         TeacherApplication.objects.filter(is_approved=True)
         .select_related('user')
         .order_by('-created_at')
     )
+
+    # O'qituvchilarning jonli darslari BITTA so'rov bilan yuklanadi (N+1 yo'q),
+    # so'ng Python tomonida har biriga bog'lanadi — shablon `teacher.live_lesson_list`
+    # dan foydalanadi.
+    teacher_ids = [application.user_id for application in teachers]
+    lessons_by_teacher = defaultdict(list)
+    if teacher_ids:
+        lessons = (
+            LiveLesson.objects.filter(teacher_id__in=teacher_ids)
+            .select_related('course')
+            .order_by('-is_live', '-created_at')
+        )
+        for lesson in lessons:
+            bucket = lessons_by_teacher[lesson.teacher_id]
+            if len(bucket) < 3:
+                bucket.append(lesson)
+
+    for application in teachers:
+        application.live_lesson_list = lessons_by_teacher.get(application.user_id, [])
+
     return render(request, 'accounts/oqituvchilar.html', {'teachers': teachers})
 
 

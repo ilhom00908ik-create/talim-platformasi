@@ -1,16 +1,14 @@
 """Online Urgan — Telegram bot.
 
 Vazifalari:
-  1. `/start <token>` — foydalanuvchini (yoki ariza topshirayotgan odamni)
-     Django hisobi bilan bog'lash. Shu paytdan keyin **tasdiqlash kodi
-     to'g'ridan-to'g'ri shu chatga yuboriladi**.
-  2. `/start` (tokensiz) — chat_id ni ko'rsatadi va hisobni bog'lash yo'lini
-     tushuntiradi.
-  3. `/code` — hozirgi ro'yxatdan o'tish kodini qayta yuboradi (bog'langan
-     foydalanuvchi uchun).
-  4. `approve_<id>` / `reject_<id>` — o'qituvchi arizasini tasdiqlash/rad etish.
-     Tasdiqlanganda `TeacherApplication.is_approved = True` bazaga saqlanadi,
-     xabar "✅ Tasdiqlandi" ga o'zgaradi.
+  1. `approve_<id>` / `reject_<id>` — o'qituvchi arizasini tasdiqlash/rad etish.
+     "✅ Tasdiqlash" bosilganda `TeacherApplication.is_approved = True` bo'lib,
+     `save()` orqali bazaga yoziladi, xabar "✅ Tasdiqlandi" ga o'zgaradi.
+     Xabar yuborishdagi xatolar tasdiqni bekor qilmaydi (DB allaqachon saqlangan).
+  2. `/start <token>` — foydalanuvchini Django hisobi bilan bog'lash (ixtiyoriy;
+     keyingi bildirishnomalar uchun). Tasdiqlash kodi esa endi foydalanuvchiga
+     emas, faqat adminga boradi: `accounts.telegram_service.send_code_to_admin()`.
+  3. `/id` — chat ID (admin guruh/kanal ID sini olish uchun).
 
 Muhim: Django muhiti (`django.setup()`) ORM import'laridan OLDIN sozlanadi.
 """
@@ -38,6 +36,7 @@ from aiogram.types import CallbackQuery, Message  # noqa: E402
 from django.conf import settings  # noqa: E402
 from django.contrib.auth import get_user_model  # noqa: E402
 from django.db import transaction  # noqa: E402
+from django.utils import timezone  # noqa: E402
 
 from accounts import telegram_service  # noqa: E402
 from accounts.models import TelegramUserLink  # noqa: E402
@@ -46,7 +45,7 @@ from online_urgat.models import TeacherApplication  # noqa: E402
 User = get_user_model()
 
 TOKEN = getattr(settings, 'TELEGRAM_BOT_TOKEN', '') or os.getenv('TELEGRAM_BOT_TOKEN', '')
-ADMIN_ID = int(getattr(settings, 'ADMIN_TELEGRAM_ID', 0) or os.getenv('ADMIN_TELEGRAM_ID', '0'))
+ADMIN_IDS = telegram_service.admin_chat_ids()
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
@@ -55,27 +54,36 @@ APPROVED_SUFFIX = '\n\n✅ Tasdiqlandi'
 REJECTED_SUFFIX = '\n\n❌ Rad etildi'
 
 
+def is_admin(telegram_user_id):
+    """Adminlikni tekshirish. `ADMIN_TELEGRAM_ID` vergul bilan bir nechta bo'lishi mumkin."""
+    return bool(ADMIN_IDS) and int(telegram_user_id or 0) in ADMIN_IDS
+
+
 # ==========================================================================
 # Baza amallari
 # ==========================================================================
 def _set_profile_verified(user, verified=True):
-    """Profilni faollashtiradi (model nomi loyihada farq qilishi mumkin)."""
-    for name in ('userprofile', 'profile'):
-        profile = getattr(user, name, None)
-        if profile is not None and hasattr(profile, 'is_verified'):
-            if bool(profile.is_verified) != bool(verified):
-                profile.is_verified = verified
-                profile.save(update_fields=['is_verified'])
-            return profile
+    """Profilni faollashtiradi (`UserProfile.is_verified`)."""
+    profile = getattr(user, 'userprofile', None) or getattr(user, 'profile', None)
+    if profile is not None and hasattr(profile, 'is_verified'):
+        if bool(profile.is_verified) != bool(verified):
+            profile.is_verified = verified
+            profile.save(update_fields=['is_verified'])
+        return profile
     return None
 
 
 def approve_application_sync(app_id):
-    """Arizani tasdiqlaydi. Qaytaradi: (application, is_newly_approved)."""
+    """Arizani tasdiqlaydi va bazaga saqlaydi. Qaytaradi: (application, is_newly_approved).
+
+    Nega `TeacherApplication.approve()` ishlatiladi: rol mantiqi (is_approved +
+    is_staff + UserProfile.is_verified) bitta joyda — modelda. Bu yerda qo'shimcha
+    `select_for_update()` bilan yozuv qulflanadi va `save(update_fields=...)`
+    aniq bajariladi; transaction commit bo'lgach qiymat bazada qoladi.
+    """
     with transaction.atomic():
         teacher_app = (
             TeacherApplication.objects
-            .select_related('user')
             .select_for_update()
             .get(id=app_id)
         )
@@ -84,12 +92,11 @@ def approve_application_sync(app_id):
         teacher_app.is_approved = True
         teacher_app.save(update_fields=['is_approved'])
 
-        user = User.objects.get(pk=teacher_app.user_id)
+        user = User.objects.select_for_update().get(pk=teacher_app.user_id)
         if not user.is_staff:
             user.is_staff = True
             user.save(update_fields=['is_staff'])
         _set_profile_verified(user, True)
-
         teacher_app.user = user
 
     return teacher_app, (not was_approved)
@@ -97,11 +104,22 @@ def approve_application_sync(app_id):
 
 def reject_application_sync(app_id):
     """Arizani rad etadi — yozuv o'chirilmaydi, faqat holat o'zgaradi."""
-    teacher_app = TeacherApplication.objects.select_related('user').get(id=app_id)
-    teacher_app.is_approved = False
-    teacher_app.save(update_fields=['is_approved'])
-    _set_profile_verified(teacher_app.user, False)
+    with transaction.atomic():
+        teacher_app = TeacherApplication.objects.select_related('user').get(id=app_id)
+        teacher_app.is_approved = False
+        teacher_app.save(update_fields=['is_approved'])
+        _set_profile_verified(teacher_app.user, False)
     return teacher_app
+
+
+def application_state_sync(app_id):
+    """Bazadagi haqiqiy holatni qaytaradi (handler javobi uchun tekshiruv)."""
+    return (
+        TeacherApplication.objects
+        .select_related('user')
+        .only('id', 'is_approved', 'user__username', 'user__first_name', 'user__last_name')
+        .get(id=app_id)
+    )
 
 
 def link_chat_sync(token, chat_id, telegram_username=''):
@@ -109,14 +127,11 @@ def link_chat_sync(token, chat_id, telegram_username=''):
 
     Qaytaradi: (user, link) yoki (None, None) agar token yaroqsiz bo'lsa.
     """
-    from django.utils import timezone
-
-    # 1) Bir martalik token bo'yicha
     link = None
     if token:
         link = TelegramUserLink.objects.select_related('user').filter(link_token=token).first()
 
-    # 2) Token yo'q/eskirgan: username bo'yicha bog'lanmagan yozuvni topamiz
+    # Token yo'q/eskirgan: username bo'yicha bog'lanmagan yozuvni topamiz
     if link is None:
         username = telegram_service.normalize_telegram_username(telegram_username)
         if username:
@@ -155,11 +170,7 @@ def user_for_chat_sync(chat_id):
 
 
 def new_code(user):
-    """Yangi 6 xonali kod yaratib, `UserProfile.verification_code` ga yozadi.
-
-    Kod sessiyada saqlangani uchun bazadan tiklab bo'lmaydi; `/code` va
-    `/start <token>` shu funksiya orqali YANGI kod beradi.
-    """
+    """Yangi 6 xonali kod yaratib, `UserProfile.verification_code` ga yozadi."""
     import secrets
 
     code = f'{secrets.randbelow(1000000):06d}'
@@ -182,7 +193,10 @@ def _strip_old_status(text):
 
 
 async def _edit_status(callback: CallbackQuery, suffix):
-    """Xabar matnini yangi holat bilan almashtiradi (tugmalar olib tashlanadi)."""
+    """Xabar matnini yangi holat bilan almashtiradi (tugmalar olib tashlanadi).
+
+    Xabar tahrirlanmasa ham tasdiq bazada saqlangan bo'lib qolaveradi.
+    """
     base = _strip_old_status(callback.message.caption or callback.message.text or '')
     new_text = base + suffix
     try:
@@ -191,7 +205,7 @@ async def _edit_status(callback: CallbackQuery, suffix):
         else:
             await callback.message.edit_text(text=new_text, reply_markup=None)
     except TelegramBadRequest as exc:
-        print(f'Xabarni tahrirlashda xatolik: {exc}')
+        print(f'Xabarni tahrirlashda xatolik (baza holati o\'zgarmadi): {exc}')
 
 
 def _parse_app_id(data):
@@ -200,11 +214,11 @@ def _parse_app_id(data):
 
 
 # ==========================================================================
-# Handler'lar — bog'lash va kod
+# Handler'lar — bog'lash
 # ==========================================================================
 @dp.message(CommandStart(deep_link=True))
 async def start_with_token(message: Message, command: CommandObject):
-    """`/start <token>` — hisobni chatga bog'laydi va kodni yuboradi."""
+    """`/start <token>` — hisobni chatga bog'laydi (kod yuborilmaydi)."""
     token = (command.args or '').strip()
     user, link = await sync_to_async(link_chat_sync)(
         token, message.chat.id, message.from_user.username or ''
@@ -213,69 +227,35 @@ async def start_with_token(message: Message, command: CommandObject):
     if user is None:
         await message.answer(
             "❌ Havola eskirgan yoki noto'g'ri.\n\n"
-            "Saytga qaytib, ro'yxatdan o'tishni qaytadan boshlang — yangi havola olasiz."
+            "Saytga qaytib, ro'yxatdan o'tishni qaytadan boshlang."
         )
         return
 
-    # Bog'langandan so'ng darhol tasdiqlash kodini yuboramiz
-    code = await sync_to_async(new_code)(user)
-    sent = await telegram_service.asend_verification_code(message.chat.id, code)
-
-    if sent:
-        await message.answer(
-            "✅ <b>Telegram hisobingiz bog'landi!</b>\n\n"
-            f"🔐 Tasdiqlash kodi: <code>{code}</code>\n\n"
-            "Kodni saytdagi maydonga kiriting. Bundan keyin barcha kodlar shu chatga keladi.",
-            parse_mode='HTML',
-        )
-    else:
-        await message.answer(
-            "✅ <b>Telegram hisobingiz bog'landi!</b>\n\n"
-            f"🔐 Tasdiqlash kodi: <code>{code}</code>\n\n"
-            "(Saytga avtomatik yuborilmadi — kodni qo'lda kiriting.)",
-            parse_mode='HTML',
-        )
+    await message.answer(
+        "✅ <b>Telegram hisobingiz bog'landi!</b>\n\n"
+        "Tasdiqlash kodi administratorga yuboriladi. "
+        "Kodni administrator bilan bog'lanib oling.",
+        parse_mode='HTML',
+    )
 
 
 @dp.message(CommandStart())
 async def start_plain(message: Message):
-    """`/start` — tokensiz: chat_id va yo'riqnoma."""
+    """`/start` — tokensiz: holat va chat_id."""
     user = await sync_to_async(user_for_chat_sync)(message.chat.id)
     if user is not None:
         await message.answer(
             f"👋 Salom, <b>{user.get_full_name() or user.username}</b>!\n\n"
-            "Telegram hisobingiz sayt bilan bog'langan. "
-            "Tasdiqlash kodlari va bildirishnomalar shu chatga keladi.",
+            "Telegram hisobingiz sayt bilan bog'langan.",
             parse_mode='HTML',
         )
         return
 
     await message.answer(
         "👋 Salom! Bu Online Urgan platformasining rasmiy boti.\n\n"
-        "Ro'yxatdan o'tish kodini shu yerga olish uchun:\n"
-        "1. Saytda <b>Ro'yxatdan o'tish</b> sahifasini oching.\n"
-        "2. Telegram username yoki telefon raqamingizni kiriting.\n"
-        "3. Sayt bergan <b>\"Telegram botni ochish\"</b> havolasini bosing.\n\n"
+        "O'qituvchi arizalari administratorga shu bot orqali keladi va "
+        "tasdiqlash kodi ham administratorga yuboriladi.\n\n"
         f"Sizning chat ID: <code>{message.chat.id}</code>",
-        parse_mode='HTML',
-    )
-
-
-@dp.message(Command('code'))
-async def resend_code(message: Message):
-    """`/code` — yangi tasdiqlash kodini shu chatga yuboradi."""
-    user = await sync_to_async(user_for_chat_sync)(message.chat.id)
-    if user is None:
-        await message.answer(
-            "Bu chat hech qanday hisobga bog'lanmagan.\n"
-            "Saytdagi ro'yxatdan o'tish sahifasidagi havola orqali qayta bog'laning."
-        )
-        return
-
-    code = await sync_to_async(new_code)(user)
-    await telegram_service.asend_verification_code(message.chat.id, code)
-    await message.answer(
-        f"🔐 Yangi tasdiqlash kodi yuborildi: <code>{code}</code>",
         parse_mode='HTML',
     )
 
@@ -285,12 +265,37 @@ async def show_chat_id(message: Message):
     await message.answer(f"Chat ID: <code>{message.chat.id}</code>", parse_mode='HTML')
 
 
+@dp.message(Command('code'))
+async def resend_code(message: Message):
+    """`/code` — kodni FAQAT adminga yuboradi (foydalanuvchiga emas)."""
+    if not is_admin(message.from_user.id):
+        await message.answer(
+            "Tasdiqlash kodi faqat administratorga yuboriladi.\n"
+            "Kodni administrator bilan bog'lanib oling."
+        )
+        return
+
+    user = await sync_to_async(user_for_chat_sync)(message.chat.id)
+    if user is None:
+        await message.answer(
+            "Bu chat hech qanday hisobga bog'lanmagan.\n"
+            "Foydalanuvchi saytdagi havola orqali qayta bog'lanadi."
+        )
+        return
+
+    code = await sync_to_async(new_code)(user)
+    await message.answer(
+        f"🔐 Yangi tasdiqlash kodi: <code>{code}</code>",
+        parse_mode='HTML',
+    )
+
+
 # ==========================================================================
 # Handler'lar — o'qituvchi arizasi
 # ==========================================================================
 @dp.callback_query(F.data.startswith('approve_'))
 async def approve_teacher(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_admin(callback.from_user.id):
         await callback.answer('Sizda bu amalni bajarish huquqi yo\'q!', show_alert=True)
         return
 
@@ -304,10 +309,27 @@ async def approve_teacher(callback: CallbackQuery):
     except TeacherApplication.DoesNotExist:
         await callback.answer("Bunday ariza topilmadi yoki allaqachon o'chirilgan!", show_alert=True)
         return
+    except Exception as exc:  # noqa: BLE001
+        print(f"Tasdiqlashda xatolik (app_id={app_id}): {exc}")
+        await callback.answer(
+            "Tasdiqlashda xatolik yuz berdi. Baza saqlanmadi, qayta urinib ko'ring.",
+            show_alert=True,
+        )
+        return
+
+    # Bazadagi haqiqiy holatni qayta o'qib tekshiramiz
+    saved = await sync_to_async(application_state_sync)(app_id)
+    if not saved.is_approved:
+        print(f"OGOHLANTIRISH: app_id={app_id} is_approved bazaga yozilmadi!")
+        await callback.answer(
+            "Tasdiqlash bazaga saqlanmadi. Iltimos, Django admin panelidan tekshiring.",
+            show_alert=True,
+        )
+        return
 
     await _edit_status(callback, APPROVED_SUFFIX)
 
-    # O'qituvchining o'ziga xabar (Telegram bog'langan bo'lsa)
+    # O'qituvchining o'ziga xabar (Telegram bog'langan bo'lsa) — xato bo'lsa ham davom etamiz
     try:
         link = await sync_to_async(
             lambda: TelegramUserLink.objects.filter(
@@ -325,8 +347,8 @@ async def approve_teacher(callback: CallbackQuery):
         print(f"O'qituvchiga xabar yuborishda xatolik: {exc}")
 
     name = teacher_app.user.get_full_name() or teacher_app.user.username
-    await callback.answer(
-        f'✅ {name} tasdiqlandi — o\'qituvchi profili faollashtirildi.'
+    await callback.message.answer(
+        f'✅ {name} tasdiqlandi — ariza bazaga saqlandi (is_approved = True).'
         if newly else
         f'{name} allaqachon tasdiqlangan edi — holat yangilandi.'
     )
@@ -334,7 +356,7 @@ async def approve_teacher(callback: CallbackQuery):
 
 @dp.callback_query(F.data.startswith('reject_'))
 async def reject_teacher(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_admin(callback.from_user.id):
         await callback.answer('Sizda bu amalni bajarish huquqi yo\'q!', show_alert=True)
         return
 
@@ -347,6 +369,10 @@ async def reject_teacher(callback: CallbackQuery):
         teacher_app = await sync_to_async(reject_application_sync)(app_id)
     except TeacherApplication.DoesNotExist:
         await callback.answer("Bunday ariza topilmadi yoki allaqachon o'chirilgan!", show_alert=True)
+        return
+    except Exception as exc:  # noqa: BLE001
+        print(f"Rad etishda xatolik (app_id={app_id}): {exc}")
+        await callback.answer("Rad etishda xatolik yuz berdi. Qayta urinib ko'ring.", show_alert=True)
         return
 
     await _edit_status(callback, REJECTED_SUFFIX)
@@ -365,26 +391,29 @@ async def reject_teacher(callback: CallbackQuery):
     except Exception as exc:  # noqa: BLE001
         print(f"Xabar yuborishda xatolik: {exc}")
 
-    await callback.answer('❌ Ariza rad etildi.')
+    await callback.message.answer(f"❌ {teacher_app.user.username} arizasi rad etildi.")
 
 
 @dp.message(F.text)
 async def check_admin(message: Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_admin(message.from_user.id):
         return
     await message.answer(
-        "Assalomu alaykum! Bu Online Urgan platformasining maxsus admin boti.\n\n"
-        "• Yangi o'qituvchi arizalari shu yerga \u2705 Tasdiqlash / \u274c Rad etish "
+        "Assalomu alaykum! Bu Online Urgan platformasining admin boti.\n\n"
+        "• Yangi o'qituvchi arizalari shu yerga ✅ Tasdiqlash / ❌ Rad etish "
         "tugmalari bilan keladi.\n"
-        "• Foydalanuvchilar ro'yxatdan o'tishda sayt bergan havola orqali bog'lanadi."
+        "• Ro'yxatdan o'tish tasdiqlash kodi ham faqat shu chatga yuboriladi.\n"
+        f"• Sizning chat ID: {message.chat.id}"
     )
 
 
 async def main():
     if not TOKEN:
         raise SystemExit('TELEGRAM_BOT_TOKEN sozlanmagan.')
+    if not ADMIN_IDS:
+        raise SystemExit('ADMIN_TELEGRAM_ID sozlanmagan — tasdiqlash ishlamaydi.')
     me = await bot.get_me()
-    print(f'Bot ishga tushdi: @{me.username} (admin id: {ADMIN_ID})')
+    print(f'Bot ishga tushdi: @{me.username} (admin id: {ADMIN_IDS})')
     await dp.start_polling(bot)
 
 

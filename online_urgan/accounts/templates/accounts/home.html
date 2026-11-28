@@ -195,7 +195,7 @@
                         <th class="px-4 py-3 font-medium text-slate-300">Test</th>
                         <th class="px-4 py-3 font-medium text-slate-300">To'g'ri</th>
                         <th class="px-4 py-3 font-medium text-slate-300">Foiz</th>
-                        <th class="px-4 py-3 font-medium text-slate-300">Sana</th>
+                        <th class="hidden px-4 py-3 font-medium text-slate-300 sm:table-cell">Sana</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-white/10">{% for attempt in attempts %}
@@ -203,11 +203,34 @@
                         <td class="px-4 py-3 text-white">{{ attempt.test.title }}</td>
                         <td class="px-4 py-3">{{ attempt.correct_answers }}/{{ attempt.total_questions }}</td>
                         <td class="px-4 py-3 text-cyan-200">{{ attempt.percentage }}%</td>
-                        <td class="px-4 py-3 text-slate-400">{{ attempt.submitted_at|date:'d.m.Y H:i' }}</td>
+                        <td class="hidden px-4 py-3 text-slate-400 sm:table-cell">{{ attempt.submitted_at|date:'d.m.Y H:i' }}</td>
                     </tr>{% endfor %}
                 </tbody>
             </table>
         </div>{% else %}
         <div class="glass-soft rounded-2xl p-4 text-slate-300">Hali hech qanday test natijasi yo'q.</div>{% endif %}
+    </section>{% endif %}
+
+    {% if tests %}
+    <section class="space-y-5">
+        <div class="flex items-center justify-between gap-3">
+            <h2 class="text-2xl font-bold text-white">Barcha testlar</h2>
+            <span
+                class="rounded-full border border-cyan-400/20 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-200">{{ stats.total_tests }} ta</span>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{% for test in tests %}
+            <article class="glass-soft flex flex-col gap-3 rounded-2xl p-4">
+                <div class="flex items-start justify-between gap-2">
+                    <span
+                        class="inline-flex rounded-full border border-emerald-400/20 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-200">{{ test.subject }}</span>
+                    <span class="text-xs text-slate-400">{{ test.questions_count }} savol</span>
+                </div>
+                <h3 class="text-lg font-bold text-white">{{ test.title }}</h3>
+                <p class="text-sm text-slate-300">O'qituvchi: {{ test.teacher.get_full_name|default:test.teacher.username }}</p>
+                <a href="{% url 'take_test' test.id %}"
+                    class="mt-auto inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-cyan-500 to-violet-500 px-4 py-2.5 font-semibold text-white shadow-lg shadow-cyan-500/20 transition hover:opacity-95">Testni
+                    boshlash</a>
+            </article>{% endfor %}
+        </div>
     </section>{% endif %}
 </div>{% endblock %}
