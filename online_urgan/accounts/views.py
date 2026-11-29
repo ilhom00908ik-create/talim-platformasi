@@ -275,10 +275,15 @@ def _visible_tests_queryset():
     """
     from django.db.models import Count, Q
 
+    from django.db.models import Q
+
     return (
         Test.objects
         .filter(is_published=True)
-        .exclude(teacher__teacherapplication__is_approved=False)
+        .filter(
+            Q(teacher__teacherapplication__isnull=True) |
+            Q(teacher__teacherapplication__is_approved=True)
+        )
         .annotate(_questions_total=Count('questions'))
         .filter(_questions_total__gt=0)
         .select_related('teacher')
@@ -785,7 +790,7 @@ def oqituvchilar_view(request):
 
 @login_required(login_url='/login/')
 def take_test_view(request, test_id):
-    test = get_object_or_404(Test, id=test_id, is_published=True, teacher__teacherapplication__is_approved=True)
+    test = get_object_or_404(Test, id=test_id, is_published=True)
     questions = list(test.questions.all().order_by('order', 'id'))
 
     # Umumiy PDF/rasm rejimi: bitta fayl ko'rsatiladi, talaba 1..N savol uchun

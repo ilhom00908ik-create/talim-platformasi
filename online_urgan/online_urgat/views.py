@@ -842,6 +842,7 @@ def join_live_lesson(request, lesson_id):
 
     if not is_teacher and not lesson.is_live:
         messages.info(request, 'Dars hali boshlanmagan. O‘qituvchi darsni boshlagach, darsxona ochiladi.')
+        return redirect('dashboard' if not teacher_allowed(user) else 'online_urgat:teacher_dashboard')
 
     return render(request, 'online_urgat/live_join.html', live_room_context(request, lesson))
 

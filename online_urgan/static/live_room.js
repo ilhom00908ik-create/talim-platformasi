@@ -358,7 +358,7 @@
 
         const ws = socket;
 
-        ws.addEventListener('open', () => {
+        ws.addEventListener('open', async () => {
             if (isStale(ws)) return;
             reconnectAttempts = 0;
             // Qayta ulanishda eski holat (mic/cam) serverga yangitdan yuborilishi
@@ -366,6 +366,10 @@
             lastSentMicState = null;
             lastSentCamState = null;
             reportedSpeaking = false;
+            // Lokal mikrofon/kamerani avval ochamiz, shu holda `join` yuborilganda
+            // WebRTC peerlar uchun lokal tracklar allaqad tayyor bo'ladi va video
+            // sahna bo'sh qolar emas.
+            await startLocalMedia();
             wsSend({ type: 'join' });
         });
 
