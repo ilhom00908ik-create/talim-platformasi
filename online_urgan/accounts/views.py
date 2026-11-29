@@ -639,11 +639,15 @@ def dashboard_view(request):
     if user_is_approved_teacher(request.user):
         return redirect('online_urgat:teacher_dashboard')
 
-    attempts = (
-        TestAttempt.objects.filter(student=request.user)
-        .select_related('test')
-        .order_by('-submitted_at')[:10]
-    )
+    try:
+        attempts = (
+            TestAttempt.objects.filter(student=request.user)
+            .select_related('test')
+            .order_by('-submitted_at')[:10]
+        )
+    except (OperationalError, ProgrammingError):
+        logger.warning("Dashboard urinishlar olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+        attempts = []
 
     # O'quvchi kabinetida ham yaratilgan testlar va faol jonli darslar
     # ko'rinadi — aks holda ular faqat bosh sahifada topilardi.
@@ -825,13 +829,16 @@ def take_test_view(request, test_id):
 
         percentage = (correct_answers / total_questions * 100) if total_questions else 0
 
-        TestAttempt.objects.create(
-            test=test,
-            student=request.user,
-            score=correct_answers,
-            total_questions=total_questions,
-            percentage=percentage,
-        )
+        try:
+            TestAttempt.objects.create(
+                test=test,
+                student=request.user,
+                score=correct_answers,
+                total_questions=total_questions,
+                percentage=percentage,
+            )
+        except (OperationalError, ProgrammingError):
+            logger.warning("Test urinishini saqlay olmadi (DB jadvali mavjud emas?)", exc_info=True)
 
         request.session.pop(f'test_{test.id}_answers', None)
         return render(request, 'accounts/test_result.html', {
@@ -905,13 +912,17 @@ def _take_shared_test(request, test, questions):
         )
         percentage = (correct_answers / total_questions * 100) if total_questions else 0
 
-        attempt = TestAttempt.objects.create(
-            test=test,
-            student=request.user,
-            score=correct_answers,
-            total_questions=total_questions,
-            percentage=percentage,
-        )
+        try:
+            attempt = TestAttempt.objects.create(
+                test=test,
+                student=request.user,
+                score=correct_answers,
+                total_questions=total_questions,
+                percentage=percentage,
+            )
+        except (OperationalError, ProgrammingError):
+            logger.warning("Umumiy test urinishini saqlay olmadi (DB jadvali mavjud emas?)", exc_info=True)
+            attempt = None
 
         request.session.pop(session_key, None)
         return render(request, 'accounts/test_result.html', {
@@ -934,11 +945,15 @@ def _take_shared_test(request, test, questions):
 
 @login_required(login_url='/login/')
 def test_history_view(request):
-    attempts = (
-        TestAttempt.objects.filter(student=request.user)
-        .select_related('test')
-        .order_by('-submitted_at')
-    )
+    try:
+        attempts = (
+            TestAttempt.objects.filter(student=request.user)
+            .select_related('test')
+            .order_by('-submitted_at')
+        )
+    except (OperationalError, ProgrammingError):
+        logger.warning("Test tarixi olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+        attempts = []
     return render(request, 'accounts/test_history.html', {'attempts': attempts})
 
 

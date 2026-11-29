@@ -8,6 +8,9 @@
 # =============================================================================
 set -e
 
+echo ">>> Paketlarni o'rnatish..."
+pip install -r requirements.txt
+
 echo ">>> Migratsiyalarni tekshirish / bajarish..."
 python manage.py migrate --noinput
 
@@ -18,5 +21,5 @@ echo ">>> Serverni ishga tushirish..."
 if [ "${DEBUG:-False}" = "True" ]; then
     python manage.py runserver 0.0.0.0:8000
 else
-    exec gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers 3
+    exec daphne core.asgi:application --bind 0.0.0.0 --port 8000
 fi

@@ -209,15 +209,24 @@ ASGI_APPLICATION = 'core.asgi.application'
 # `DATABASE_URL` env o'zgaruvchisi berilsa (Railway Postgres servisi uni avtomatik
 # qo'shadi), baza Postgres'ga ulanadi — ma'lumotlar saqlanib qoladi. Lokal'da
 # `DATABASE_URL` yo'q bo'lsa, oldingi SQLite (`online_urgan/db.sqlite3`) ishlatiladi.
-import dj_database_url
+try:
+    import dj_database_url
+except ImportError:
+    dj_database_url = None
 
 DATABASES = {
-    'default': dj_database_url.config(
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
+    }
+}
+
+if dj_database_url is not None:
+    DATABASES['default'] = dj_database_url.config(
         default='sqlite:///' + str(BASE_DIR / 'db.sqlite3'),
         conn_max_age=600,
         conn_health_checks=True,
     )
-}
 
 # Postgres'da SQLite'ga xos `__date` lookuplari moslamasi bilan ishlashi uchun
 # USE_TZ=True qoladi; dj_database_url SSL'ni Railway uchun sozlaydi (Railway
