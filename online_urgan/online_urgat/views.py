@@ -791,6 +791,7 @@ def build_live_room_config(request, lesson):
         'teacherName': lesson.teacher.get_full_name() or lesson.teacher.username,
         'teacherPhoto': teacher_photo,
         'isLive': bool(lesson.is_live),
+        'startedAt': lesson.started_at.isoformat() if lesson.started_at else None,
         'isTeacher': is_teacher,
         'canControlMic': is_teacher,
         'canShareScreen': True,

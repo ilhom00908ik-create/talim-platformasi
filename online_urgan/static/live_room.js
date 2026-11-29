@@ -83,6 +83,7 @@
     const ui = {
         app: $('roomApp'),
         stage: $('stageView'),
+        boardLayer: $('boardLayer'),
         grid: $('videoGrid'),
         screenLayer: $('screenLayer'),
         screenVideo: $('screenVideo'),
@@ -117,6 +118,7 @@
         camText: $('camBtnText'),
         shareBtn: $('shareScreenBtn'),
         shareText: $('shareScreenText'),
+        raiseHandBtn: $('raiseHandBtn'),
         muteAllBtn: $('muteAllBtn'),
         muteAllText: $('muteAllText'),
         fullscreenBtn: $('toggleFullscreenBtn'),
@@ -280,6 +282,8 @@
         socket.send(JSON.stringify(payload));
         return true;
     }
+    // Interaktiv doska va boshqa modullarga WS yuboruvchi funksiya ochiq versiyasi.
+    window.__liveRoomWsSend = wsSend;
 
     const sendSignal = (type, extra) => wsSend(Object.assign({ type: type }, extra || {}));
 
@@ -436,10 +440,11 @@
         switch (msg.type) {
             case 'room-state': return onRoomState(msg);
             case 'presence': return onPresence(msg);
-            case 'chat-message': return addChat(msg.sender, msg.message, msg.sender_id === me.id ? 'me' : '');
+            case 'chat-message': return addChat(msg.sender, msg.message, msg.sender_id === me.id ? 'me' : '', msg.role, msg.time);
             case 'mic-state': return onRemoteMicState(msg.sender_id, !!msg.muted);
             case 'cam-state': return onRemoteCamState(msg.sender_id, !!msg.enabled);
             case 'speaking': return onRemoteSpeaking(msg.sender_id, !!msg.speaking);
+            case 'raise_hand': return onRaiseHand(msg);
             case 'mute_user':
             case 'unmute_user':
             case 'mute_all':
@@ -447,6 +452,8 @@
             case 'kick_user': return onKick(msg);
             case 'screen-share-start': return onScreenStart(msg);
             case 'screen-share-stop': return onScreenStop(msg);
+            case 'whiteboard-draw':
+            case 'whiteboard-clear': return window.__liveRoomOnWhiteboardDraw?.(msg);
             case 'lesson-ended':
                 if (ui.badgeText) ui.badgeText.textContent = 'Yakunlandi';
                 if (ui.badge) ui.badge.classList.remove('pill--live');
@@ -1700,7 +1707,8 @@
 
             const roleTag = isHostUser(user.id)
                 ? '<span class="tag tag--host">Ustoz</span>'
-                : (isSelf(user.id) ? '<span class="tag">Siz</span>' : '');
+                : (isSelf(user.id) ? '<span class="tag">Siz</span>' : '')
+                + (user.raisedHand ? ' <span class="tag tag--hand">✋ Qo‘l</span>' : '');
 
             const showMicToggle = isTeacher && !isSelf(user.id) && !isHostUser(user.id);
             const showKick = isTeacher && !isSelf(user.id) && !isHostUser(user.id);
@@ -1760,7 +1768,8 @@
         label.className = 'tile__label';
         label.innerHTML = micBadge(user)
             + '<span class="tile__name">' + esc(options.short ? shortName(user.name) : user.name) + '</span>'
-            + (isHostUser(user.id) ? '<span class="tile__role">Ustoz</span>' : (isSelf(user.id) ? '<span class="tile__role">Siz</span>' : ''));
+            + (isHostUser(user.id) ? '<span class="tile__role">Ustoz</span>' : (isSelf(user.id) ? '<span class="tile__role">Siz</span>' : ''))
+            + (user.raisedHand ? '<span class="tile__hand">✋</span>' : '');
 
         const meter = document.createElement('div');
         meter.className = 'meter tile__meter';
@@ -2278,12 +2287,14 @@
     /* ------------------------------------------------------------------
        CHAT
        ------------------------------------------------------------------ */
-    function addChat(sender, message, kind) {
+    function addChat(sender, message, kind, role, time) {
         if (!ui.chat || message == null || message === '') return;
         const item = document.createElement('div');
         item.className = 'chat-item' + (kind ? ' chat-item--' + kind : '');
         const label = kind === 'me' ? 'Siz' : (sender || 'Tizim');
-        item.innerHTML = '<div class="chat-item__meta">' + esc(label) + '</div>'
+        const roleHtml = role ? '<span class="chat-role chat-role--' + esc(role) + '">' + esc(role) + '</span>' : '';
+        const timeHtml = time ? '<span class="chat-time">' + esc(time) + '</span>' : '';
+        item.innerHTML = '<div class="chat-item__meta">' + roleHtml + ' ' + esc(label) + timeHtml + '</div>'
             + '<div class="chat-item__body">' + esc(message) + '</div>';
         ui.chat.appendChild(item);
         while (ui.chat.children.length > 150) ui.chat.firstElementChild.remove();
@@ -2298,8 +2309,35 @@
             toast('Ulanish hali tayyor emas.', 'warn');
             return;
         }
-        addChat(me.name, text, 'me');
+        const now = new Date();
+        addChat(me.name, text, 'me', me.role === 'teacher' ? 'Ustoz' : 'Talaba',
+            String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'));
         ui.chatInput.value = '';
+    }
+
+    function onRaiseHand(msg) {
+        const id = Number(msg.sender_id);
+        if (!id || id === me.id) return;
+        const user = users.get(id);
+        if (!user) return;
+        user.raisedHand = Boolean(msg.raised);
+        renderPeople();
+        refreshMediaTiles();
+        if (msg.raised) toast((msg.sender || 'Qatnashchi') + ' qo‘l qo‘yardi.');
+    }
+
+    function toggleRaiseHand() {
+        const user = users.get(me.id);
+        const raised = !Boolean(user && user.raisedHand);
+        if (user) user.raisedHand = raised;
+        sendSignal('raise_hand', { raised: raised });
+        if (ui.raiseHandBtn) {
+            ui.raiseHandBtn.classList.toggle('ctrl-btn--on', raised);
+            ui.raiseHandBtn.setAttribute('aria-pressed', raised ? 'true' : 'false');
+        }
+        renderPeople();
+        refreshMediaTiles();
+        toast(raised ? 'Qo‘l qo‘yildi — o‘qituvchi ko‘radi.' : 'Qo‘l yechildi.');
     }
 
     /* ------------------------------------------------------------------
@@ -2393,6 +2431,7 @@
         if (ui.micBtn) ui.micBtn.addEventListener('click', toggleMic);
         if (ui.camBtn) ui.camBtn.addEventListener('click', toggleCamera);
         if (ui.shareBtn) ui.shareBtn.addEventListener('click', toggleShareScreen);
+        if (ui.raiseHandBtn) ui.raiseHandBtn.addEventListener('click', toggleRaiseHand);
 
         if (ui.mediaRetryBtn) {
             ui.mediaRetryBtn.addEventListener('click', async () => {
@@ -2581,6 +2620,37 @@
     }
 
     /* ------------------------------------------------------------------
+       DARS TAYMERI
+       ------------------------------------------------------------------ */
+    function formatHMS(seconds) {
+        seconds = Math.max(0, Math.floor(seconds || 0));
+        const h = Math.floor(seconds / 3600);
+        const m = Math.floor((seconds % 3600) / 60);
+        const s = seconds % 60;
+        return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+    }
+
+    let lessonTimer = null;
+    function startLessonTimer() {
+        if (lessonTimer) {
+            clearInterval(lessonTimer);
+            lessonTimer = null;
+        }
+        if (!ui.timerValue) return;
+        const isLive = CFG.isLive === true || CFG.isLive === 'true';
+        const startedAt = CFG.startedAt ? new Date(CFG.startedAt).getTime() : null;
+        if (!isLive || !startedAt) {
+            ui.timerValue.textContent = '00:00:00';
+            return;
+        }
+        const tick = () => {
+            ui.timerValue.textContent = formatHMS((Date.now() - startedAt) / 1000);
+        };
+        tick();
+        lessonTimer = setInterval(tick, 1000);
+    }
+
+    /* ------------------------------------------------------------------
        INIT
        ------------------------------------------------------------------ */
     async function init() {
@@ -2601,8 +2671,9 @@
             if (ui.hintText) {
                 ui.hintText.textContent = 'Kamera va mikrofon ruxsatini bering. Qatnashchilar kirgach, ular shu qora fonga to‘ri (grid) shaklida chiqadi.';
             }
-        } else if (ui.badgeText) {
-            ui.badgeText.textContent = CFG.isLive ? 'Jonli' : 'Kutilyapti';
+        } else {
+            if (ui.muteAllBtn) ui.muteAllBtn.hidden = true;
+            if (ui.badgeText) ui.badgeText.textContent = CFG.isLive ? 'Jonli' : 'Kutilyapti';
         }
 
         updateMicButton();
@@ -2612,6 +2683,7 @@
         refreshAll();
 
         connect();
+        startLessonTimer();
 
         // Kamera/mikrofon ijozatini sahifa ochilishi bilan so'raymiz. Ruxsat
         // berilmasa banner chiqadi va "Ruxsat berish" tugmasi bilan qayta

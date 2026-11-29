@@ -73,6 +73,10 @@ CLIENT_MESSAGE_TYPES = {
     'cam-state',
     'speaking',
     'roster-sync',
+    # Real vaqt sinxronlash (holatda saqlanmasin, faqat guruhga yuborilsin):
+    'whiteboard-draw',
+    'whiteboard-clear',
+    'raise_hand',
 }
 
 # Faqat dars egasi (ustoz) yubora oladigan boshqaruv signallari
@@ -561,6 +565,7 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
                 'sender_id': self.user_id,
                 'role': self.user_role,
                 'message': message,
+                'time': time.strftime('%H:%M', time.localtime()),
             }
             await self.append_chat(payload)
             await self.broadcast(payload, exclude_sender=True)
@@ -618,6 +623,10 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
                 'role': self.user_role,
                 'speaking': speaking,
             })
+            return
+
+        if message_type in {'whiteboard-draw', 'whiteboard-clear', 'raise_hand'}:
+            await self.handle_room_signal(message_type, data)
             return
 
         if message_type in MUTE_COMMANDS:
@@ -762,6 +771,36 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             'muted': muted,
             'message': message,
         }, target_user_id=None if everyone else target_user_id, exclude_sender=False)
+
+    async def handle_room_signal(self, message_type, data):
+        """Doska chizimi, tozalash va qo'l qo'yish signallarini guruhga yuboradi.
+
+        Xona holati (channel layer state)da SAQLANMAYDI — faqat real vaqtda
+        barcha qatnashchilarga sinxronlanadi. Yuboruvchi odatda o'zini
+        allaqachon yangilgan bo'ladi, shuning uchun `exclude_sender=True`.
+        """
+        payload = {
+            'type': message_type,
+            'sender': self.user_name,
+            'sender_id': self.user_id,
+            'role': self.user_role,
+        }
+        if message_type == 'whiteboard-draw':
+            stroke = data.get('stroke') or {}
+            payload['stroke'] = {
+                'id': stroke.get('id') or uuid.uuid4().hex,
+                'tool': stroke.get('tool', 'pen'),
+                'color': stroke.get('color', '#22d3ee'),
+                'thickness': stroke.get('thickness', 4),
+                'points': stroke.get('points', []),
+                'text': stroke.get('text'),
+                'partial': bool(stroke.get('partial')),
+                'end': bool(stroke.get('end')),
+            }
+        elif message_type == 'raise_hand':
+            payload['raised'] = bool(data.get('raised'))
+
+        await self.broadcast(payload, exclude_sender=True)
 
     async def kick_user(self, target_user_id):
         def mutate(state):

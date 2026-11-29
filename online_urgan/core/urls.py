@@ -23,6 +23,7 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.http import FileResponse, Http404, HttpResponse
 from django.urls import include, path, re_path
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 
 # Shu chegaradan kichik media fayl (PDF/rasm) xotirada o'qilib, oddiy
 # `HttpResponse` bilan qaytariladi — ASGI'da `FileResponse` sync iterator
@@ -61,6 +62,7 @@ def _allowed_media_root():
     return str(Path(settings.MEDIA_ROOT).resolve())
 
 
+@xframe_options_sameorigin
 def serve_media(request, path):
     """`/media/<path>` fayllarini xavfsiz tarzda qaytaradi.
 
@@ -68,7 +70,11 @@ def serve_media(request, path):
     • katta PDF fayllar uchun `Accept-Ranges` va `Range` (206) qo'llanadi —
       brauzer PDF'ni butunlay yuklab olmasdan ochadi (trafik tejaladi);
     • fayl `FileResponse` bilan sekundiga `chunk_size` bo'laklarga stream
-      qilinadi (xotira yuklamasi past).
+      qilinadi (xotira yuklamasi past);
+    • `X-Frame-Options: SAMEORIGIN` — o'z domenidagi iframe/test sahifasida
+      PDF ochilishini bloklamaydi;
+    • `Content-Disposition: inline` — brauzer PDF'ni yuklab olish o'rniga
+      ochadi.
     """
     root = _allowed_media_root()
     full_path = os.path.abspath(os.path.join(root, path.lstrip('/\\')))
@@ -81,6 +87,13 @@ def serve_media(request, path):
     content_type = content_type or 'application/octet-stream'
     size = os.path.getsize(full_path)
     range_header = request.headers.get('Range', '').strip()
+
+    # PDF fayllarni brauzerda ochish (inline) — yuklab olish oynasiga o'tkazmaslik
+    # uchun `Content-Disposition: inline` beriladi.
+    if content_type == 'application/pdf':
+        response_headers_extra = {'Content-Disposition': 'inline'}
+    else:
+        response_headers_extra = {}
 
     if range_header.startswith('bytes=') and size > 0:
         start, _, end = range_header[6:].partition('-')
@@ -123,6 +136,8 @@ def serve_media(request, path):
     # PDF/rasm bir xil manzilda yangilanmaydi — brauzer keshidan foydalansin
     # (qayta yuklash = kamroq trafik).
     response['Cache-Control'] = 'public, max-age=86400'
+    for key, value in response_headers_extra.items():
+        response[key] = value
     return response
 
 

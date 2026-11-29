@@ -127,6 +127,11 @@ CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 CSRF_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_SAMESITE = 'Lax'
 
+# Clickjacking / X-Frame-Options: o'z domenimizdagi PDF (iframe / embed / object)
+# ni bloklamaslik uchun 'SAMEORIGIN'. Standart 'DENY' barcha same-origin iframe'ni
+# bloklayadi, shuning uchun testdagi "Umumiy PDF" oynasi ochilmasdi.
+X_FRAME_OPTIONS = 'SAMEORIGIN'
+
 TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '7122683345:AAEkTMQHuWwDezsq6KPQycGLwsMgK0LjExc')
 # Botning @username'i — ro'yxatdan o'tishda `https://t.me/<username>?start=<token>`
 # deep-link yasash uchun. Bo'sh bo'lsa havola ko'rsatilmaydi (faqat chat_id
