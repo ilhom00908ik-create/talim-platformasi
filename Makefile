@@ -2,7 +2,13 @@ PYTHON = "c:/Users/ilhom/Desktop/talim platformasi/online_urgan/.venv/Scripts/py
 PROJECT_DIR = online_urgan
 BOT_DIR = online_urgat
 
-.PHONY: run migrate check bot web
+.PHONY: run migrate check test bot web
+
+test:
+	cd $(PROJECT_DIR) && $(PYTHON) manage.py test --verbosity 2
+
+collectstatic:
+	cd $(PROJECT_DIR) && $(PYTHON) manage.py collectstatic --noinput
 
 web:
 	cd $(PROJECT_DIR) && $(PYTHON) manage.py runserver 0.0.0.0:8000

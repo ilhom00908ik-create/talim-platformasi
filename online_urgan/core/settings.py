@@ -195,18 +195,37 @@ ASGI_APPLICATION = 'core.asgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
+# Database location — MUHIM (tuzatilgan xato):
+# avval yo'l `BASE_DIR / '../online_urgat/db.sqlite3'` edi — ya'ni Django loyiha
+# papkasidan TASHQARIdagi papkaga ishora qilardi. Docker/Railway'da faqat
+# `/app/online_urgan` ko'chirilgani uchun u yerda baza yo'q edi va Django har
+# deploy'da BO'SH yangi db.sqlite3 yaratardi → `no such table: online_urgat_testattempt`
+# xatosi bilan bosh sahifa 500 berardi.
+#
+# Endi bazada loyiha ildizida (`online_urgan/db.sqlite3`) saqlanadi.
+#
+# MUHIM (Postgres qo'llab-quvvatlashi): SQLite fayli Railway'da ephemeral diskda
+# bo'lgani uchun har qayta joylashtirishda ma'lumotlar yo'qoladi. Deploy muhitida
+# `DATABASE_URL` env o'zgaruvchisi berilsa (Railway Postgres servisi uni avtomatik
+# qo'shadi), baza Postgres'ga ulanadi — ma'lumotlar saqlanib qoladi. Lokal'da
+# `DATABASE_URL` yo'q bo'lsa, oldingi SQLite (`online_urgan/db.sqlite3`) ishlatiladi.
+import dj_database_url
+
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / '../online_urgat/db.sqlite3',
-    }
+    'default': dj_database_url.config(
+        default='sqlite:///' + str(BASE_DIR / 'db.sqlite3'),
+        conn_max_age=600,
+        conn_health_checks=True,
+    )
 }
 
-# Keep a stable database location across deploys and local development.
-# Avoid reset-on-deploy behavior by storing the app DB in the project folder rather than
-# ephemeral runtime directories.
-if not (BASE_DIR / '../online_urgat/db.sqlite3').exists():
-    (BASE_DIR / '../online_urgat').mkdir(parents=True, exist_ok=True)
+# Postgres'da SQLite'ga xos `__date` lookuplari moslamasi bilan ishlashi uchun
+# USE_TZ=True qoladi; dj_database_url SSL'ni Railway uchun sozlaydi (Railway
+# ichki tarmoqda sslmode=prefer bo'lsa ham xavfsiz).
+if 'ENGINE' in DATABASES['default'] and 'postgres' in DATABASES['default'].get('ENGINE', ''):
+    DATABASES['default']['OPTIONS'] = DATABASES['default'].get('OPTIONS', {})
+    if os.getenv('DATABASE_SSL_DISABLE', '').lower() not in {'1', 'true', 'yes'}:
+        DATABASES['default']['OPTIONS'].setdefault('sslmode', 'require')
 
 
 # Password validation
@@ -240,6 +259,13 @@ STATIC_URL = '/static/'
 # `collectstatic` shu papkaga yozadi. Railway'da loyiha ildizi `online_urgan/`
 # (railway.toml: cd online_urgan), shuning uchun yo'l shu yerga nisbatan olinadi.
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# WhiteNoise middleware `STATIC_ROOT` ni __init__ da tekshiradi va papka
+# yo'q bo'lsa "No directory at: ..." UserWarning chiqaradi (Django
+# asgi/wsgi handler ichidan base.py:63). Sozlamalar yuklanganda oldindan
+# papkani yaratib, bu ogohlantirishni oldini olamiz. (collectstatic keyin
+# shu papkaga fayllarni to'ldiradi.)
+STATIC_ROOT.mkdir(parents=True, exist_ok=True)
 
 # Ro'yxat bo'sh bo'lsa ham `django.contrib.staticfiles` bilan ziddiyat bo'lmaydi:
 # `online_urgan/static/` mavjud bo'lsa — qo'shiladi (live_room.css / live_room.js shu yerda).

@@ -10,6 +10,7 @@ from django.contrib import messages
 from django.contrib.auth.models import User
 from django.core.mail import send_mail
 from django.db.models import Avg, Count, Sum
+from django.db.utils import OperationalError, ProgrammingError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -151,6 +152,19 @@ def _get_user_stats(user):
             'best_subject': '-',
         }
 
+    # Bo'sh baza / migratsiya qilinmagan holatda ham 500 bermasin.
+    try:
+        user_attempts = TestAttempt.objects.filter(student=user)
+        user_attempts.count()
+    except (OperationalError, ProgrammingError):
+        logger.warning("Foydalanuvchi statistikasi olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+        return {
+            'total_attempts': 0,
+            'best_score': 0,
+            'average_percentage': 0,
+            'best_subject': '-',
+        }
+
     user_attempts = TestAttempt.objects.filter(student=user)
     stats = {
         'total_attempts': user_attempts.count(),
@@ -182,7 +196,7 @@ def _get_user_stats(user):
 
 
 
-def _get_platform_stats():
+def _compute_platform_stats():
     """Bosh sahifadagi "Bugungi natija" bloki uchun real (bazaga asoslangan) ko'rsatkichlar.
 
     Barcha foizlar TestAttempt yozuvlaridan hisoblanadi — statik raqamlar yo'q.
@@ -211,7 +225,7 @@ def _get_platform_stats():
     )
     activity_rate = round(today_students / total_students * 100) if total_students else 0
 
-    overall_avg = TestAttempt.objects.aggregate(avg=Avg('percentage'))['avg']
+    overall_avg = TestAttempt.objects.aggregate(avg=Avg('percentage'))['avg']  # noqa: E501
     if overall_avg is None:
         overall_avg = today_avg
 
@@ -224,6 +238,26 @@ def _get_platform_stats():
         'overall_avg': round(float(overall_avg or 0), 1),
         'total_students': total_students,
     }
+
+
+def _get_platform_stats():
+    """DB jadvali mavjud bo'lmasa (migratsiya qilinmagan/bo'sh baza) 500 bermaydi.
+
+    Bosh sahifa har doim ochilishi kerak — statistika shunchaki nollarda ko'rinadi.
+    """
+    try:
+        return _compute_platform_stats()
+    except (OperationalError, ProgrammingError):
+        logger.warning("Platform statistikasi olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+        return {
+            'today_students': 0,
+            'today_attempts': 0,
+            'today_avg': 0,
+            'result_growth': 0,
+            'activity_rate': 0,
+            'overall_avg': 0,
+            'total_students': 0,
+        }
 
 
 def _visible_tests_queryset():
@@ -279,20 +313,34 @@ def home_view(request):
     stats = _get_user_stats(request.user)
 
     if request.user.is_authenticated:
-        attempts = list(
-            TestAttempt.objects.filter(student=request.user)
-            .select_related('test')
-            .order_by('-submitted_at')[:5]
-        )
+        try:
+            attempts = list(
+                TestAttempt.objects.filter(student=request.user)
+                .select_related('test')
+                .order_by('-submitted_at')[:5]
+            )
+        except (OperationalError, ProgrammingError):
+            logger.warning("Oxirgi urinishlar olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+            attempts = []
 
     platform_stats = _get_platform_stats()
 
-    stats.update({
-        'total_tests': tests.count(),
-        'total_live_lessons': live_lessons.count(),
-        'total_courses': Course.objects.filter(teacher__teacherapplication__is_approved=True).count(),
-        'total_teachers': TeacherApplication.objects.filter(is_approved=True).count(),
-    })
+    # Umumiy hisoblagichlar ham bazada jadval yo'q bo'lsa 500 bermasligi uchun himoyalangan.
+    try:
+        stats.update({
+            'total_tests': tests.count(),
+            'total_live_lessons': live_lessons.count(),
+            'total_courses': Course.objects.filter(teacher__teacherapplication__is_approved=True).count(),
+            'total_teachers': TeacherApplication.objects.filter(is_approved=True).count(),
+        })
+    except (OperationalError, ProgrammingError):
+        logger.warning("Umumiy statistika olinamadi (DB jadvallari mavjud emas?)", exc_info=True)
+        stats.update({
+            'total_tests': 0,
+            'total_live_lessons': 0,
+            'total_courses': 0,
+            'total_teachers': 0,
+        })
 
     return render(request, 'accounts/home.html', {
         'tests': tests,

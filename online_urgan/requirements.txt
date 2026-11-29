@@ -1,6 +1,8 @@
 ﻿django
 gunicorn
 daphne
+channels_redis
+dj-database-url
 channels
 psycopg2-binary
 python-dotenv
