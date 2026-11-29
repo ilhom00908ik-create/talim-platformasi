@@ -11,17 +11,48 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-    <link rel="stylesheet" href="{% static 'live_room.css' %}?v=21">
+    <link rel="stylesheet" href="{% static 'live_room.css' %}?v=22">
     <style>
-        /* Kritik: sahifa yuklanqda chiroq (flash) qatlamasligi uchun */
-        html,
-        body.live-room {
-            background: #0b1020;
-            margin: 0;
-            height: 100%;
-            max-width: 100%;
-            overflow-x: hidden;
+        /* ================= KRITIK GLASSMORPHISM (external CSS yo'q bo'lsa ham ish cho'zadi) ================= */
+        html, body.live-room { background: #070b14; color: #f8fafc; margin: 0; height: 100dvh; width: 100%; overflow-x: hidden; font-family: Inter, system-ui, sans-serif; }
+        .live-room svg { width: 20px; height: 20px; flex-shrink: 0; display: block; }
+        .live-room h1, .live-room h2, .live-room p, .live-room span, .live-room div, .live-room label, .live-room .people-name, .live-room .tile__name, .live-room .tile__label, .live-room .ctrl-btn span { color: #f8fafc !important; }
+        .live-room .muted, .live-room .room-header__sub, .live-room .chat-time, .live-room .timer__label { color: #cbd5e1 !important; }
+        .room-header, .stage, .side-card, .room-dock, .dock-group { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; box-shadow: 0 24px 60px -12px rgba(0,0,0,0.6); backdrop-filter: blur(16px) saturate(170%); -webkit-backdrop-filter: blur(16px) saturate(170%); }
+        .room-dock { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 12px; padding: 4px 2px; width: 100%; justify-content: center; }
+        .dock-group { display: flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 13px; background: rgba(255,255,255,0.10); border-color: rgba(34,211,238,0.35); }
+        .ctrl-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 13px; border-radius: 11px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.06); color: #f1f5f9; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+        .ctrl-btn svg { width: 15px; height: 15px; }
+        .ctrl-btn--on { background: rgba(34,197,94,0.16); border-color: rgba(34,197,94,0.45); color: #bbf7d0; }
+        .ctrl-btn--danger { background: rgba(220,38,38,0.9); border-color: rgba(248,113,113,0.5); color: #fecdd3; }
+        .tile { border-radius: 16px; overflow: hidden; background: #0c1017; border: 1px solid #1b2230; }
+        .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #0c1017; }
+        .tile__placeholder { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, rgba(22,32,51,0.6), #07090e 75%); }
+        .tile__label { position: absolute; left: 8px; bottom: 8px; z-index: 3; padding: 4px 9px; border-radius: 8px; font-size: 11.5px; font-weight: 600; color: #f8fafc; background: rgba(4,8,15,0.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); white-space: nowrap; overflow: hidden; }
+        /* Tarmoq sifati (ping) indikatori */
+        .network-ping { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+        .network-ping--unknown { color: #94a3b8; background: rgba(148,163,184,0.12); border: 1px solid rgba(148,163,184,0.2); }
+        .network-ping--good { color: var(--ping-color, #22c55e); background: rgba(34,197,94,0.12); border: 1px solid rgba(34,197,94,0.25); }
+        .network-ping--warn { color: var(--ping-color, #f59e0b); background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.25); }
+        .network-ping--bad { color: var(--ping-color, #f43f5e); background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.25); }
+        /* Chat "yozilmoqda" indikatori */
+        .typing-indicator { font-size: 11px; font-style: italic; color: #94a3b8; padding: 4px 10px; margin: 0 10px 2px; border-radius: 6px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); }
+        .typing-indicator--show { animation: typing-pulse 1.4s infinite ease-in-out; }
+        @keyframes typing-pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.55; }
         }
+        /* Qollanilish qulayligi (a11y) — fokus chegaralari */
+        .live-room button:focus-visible,
+        .live-room input:focus-visible,
+        .live-room a:focus-visible {
+            outline: 2px solid #22d3ee;
+            outline-offset: 2px;
+        }
+        .live-room button:focus-visible { outline-color: #67e8f9; }
+        /* Xatolik xabarlari (toast) uchun qo‘shimcha ranglar */
+        .toast--error { border-color: rgba(244,63,94,0.55); color: #fecdd3; }
+        .toast--warn { border-color: rgba(245,158,11,0.55); color: #fde68a; }
     </style>
 </head>
 
@@ -87,6 +118,7 @@
                             <circle cx="9" cy="7" r="4"></circle>
                         </svg>
                         <span id="participantCountNum">1</span>
+                    <span id="networkPing" class="pill pill--count network-ping network-ping--unknown" title="Serverga ping">— ms</span>
                     </span>
                     <button id="copyRoomLink" type="button" class="ctrl-btn ctrl-btn--ghost"
                         title="Dars havolasini nusxalash" aria-label="Havola nusxalash">
@@ -304,6 +336,17 @@
                         </svg>
                         <span>Qo'l</span>
                     </button>
+
+                    {# Faqat o'qituvchi uchun — hamma mikrofonni boshqarish #}
+                    <button id="muteAllBtn" type="button" class="ctrl-btn ctrl-btn--ghost" hidden
+                        title="Hamma mikrofonni o'chirish / yoqish" aria-label="Hamma mikrofon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="3" y1="3" x2="21" y2="21" />
+                        </svg>
+                        <span id="muteAllText">Hamma mute</span>
+                    </button>
                 </div>
                 <div class="dock-group dock-group--view">
                     <button id="toggleFullscreenBtn" type="button" class="ctrl-btn ctrl-btn--ghost"
@@ -344,6 +387,7 @@
 
                 <div class="tab-panel tab-panel--active" id="panelChat" role="tabpanel">
                     <div id="chatMessages" class="chat-list" aria-live="polite"></div>
+                    <div id="typingIndicator" class="typing-indicator" hidden></div>
                     <form id="chatForm" class="chat-form" autocomplete="off">
                         <input id="chatInput" type="text" maxlength="500" placeholder="Xabar yozing…"
                             aria-label="Chat xabari">

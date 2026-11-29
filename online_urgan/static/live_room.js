@@ -123,6 +123,7 @@
         muteAllText: $('muteAllText'),
         fullscreenBtn: $('toggleFullscreenBtn'),
         leaveBtn: $('leaveRoomBtn'),
+        networkPingEl: $('networkPing'),
         peopleToggle: $('togglePeopleBtn'),
         side: $('roomSide'),
         badge: $('liveBadge'),
@@ -163,6 +164,20 @@
     let leaving = false;
     let reconnectAttempts = 0;
     let reconnectTimer = 0;
+
+    // WebSocket heartbeat (ping/pong) — ulanishni yashirin tekshiradi
+    let lastPong = Date.now();
+    let pingTimer = 0;
+    const PING_INTERVAL = 5000;   // 5 s har bir 5 soniyada ping yuboriladi
+    const PONG_TIMEOUT = 15000;   // 15 s pong yo'q bo'lsa — ulanish qotgan deb hisobladi
+
+    // Chat "yozilmoqda" indikatori
+    let typingTimer = 0;
+    const TYPING_TIMEOUT = 3000;  // 3 s so'ng "yozilmoqda" o'chiradi
+
+    // Tarmoq sifati (ping ms)
+    let lastPingTime = 0;
+    let networkPingMs = null;
 
     let localStream = null;
     let localAudio = null;
@@ -375,12 +390,25 @@
             // sahna bo'sh qolar emas.
             await startLocalMedia();
             wsSend({ type: 'join' });
+            // Heartbeat ping — har 5 soniyada
+            clearInterval(pingTimer);
+            pingTimer = setInterval(() => {
+                if (!socket || socket.readyState !== WebSocket.OPEN) return;
+                lastPingTime = Date.now();
+                socket.send(JSON.stringify({ type: 'ping', ts: lastPingTime }));
+                // Pong kutilyapti — agar PONG_TIMEOUT ichida kelmasa, ulanishni yopamiz
+                if (Date.now() - lastPong > PONG_TIMEOUT) {
+                    toast('Server bilan ulanish yo‘qoladi. Qayta ulanmoqda…', 'warn');
+                    connect();
+                }
+            }, PING_INTERVAL);
         });
 
         ws.addEventListener('close', (event) => {
             if (isStale(ws)) return;
             joined = false;
             if (leaving) return;
+            clearInterval(pingTimer);
             // 1008 = server ruxsat bermadi (login yo'q yoki darsga huquq yo'q).
             if (event && event.code === 1008) {
                 toast(CFG.userId ? 'Bu darsga ulanishga ruxsat yo‘q.' : 'Avval tizimga kiring.', 'error');
@@ -400,7 +428,10 @@
             reconnectTimer = setTimeout(connect, delay);
         });
 
-        ws.addEventListener('error', () => console.warn('[live-room] WS error'));
+        ws.addEventListener('error', (event) => {
+            console.warn('[live-room] WS error', event);
+            toast('Ulanishda xato yuz berdi. Qayta urinmoqda…', 'warn');
+        });
 
         ws.addEventListener('message', (event) => {
             if (isStale(ws)) return;
@@ -445,6 +476,7 @@
             case 'cam-state': return onRemoteCamState(msg.sender_id, !!msg.enabled);
             case 'speaking': return onRemoteSpeaking(msg.sender_id, !!msg.speaking);
             case 'raise_hand': return onRaiseHand(msg);
+            case 'typing': return onRemoteTyping(msg);
             case 'mute_user':
             case 'unmute_user':
             case 'mute_all':
@@ -452,6 +484,20 @@
             case 'kick_user': return onKick(msg);
             case 'screen-share-start': return onScreenStart(msg);
             case 'screen-share-stop': return onScreenStop(msg);
+            case 'ping': {
+                // Server ping yuborgan — javob sifatida pong qaytaramiz
+                if (socket && socket.readyState === WebSocket.OPEN) {
+                    socket.send(JSON.stringify({ type: 'pong', ts: msg.ts }));
+                }
+                return;
+            }
+            case 'pong': {
+                // Serverdan pong keldi — ulanish faolladi, ping hisoblaymiz
+                lastPong = Date.now();
+                if (msg.ts) networkPingMs = Date.now() - msg.ts;
+                updateNetworkIndicator();
+                return;
+            }
             case 'whiteboard-draw':
             case 'whiteboard-clear': return window.__liveRoomOnWhiteboardDraw?.(msg);
             case 'lesson-ended':
@@ -2313,6 +2359,37 @@
         addChat(me.name, text, 'me', me.role === 'teacher' ? 'Ustoz' : 'Talaba',
             String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'));
         ui.chatInput.value = '';
+        stopTyping();
+    }
+
+    function startTyping() {
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(stopTyping, TYPING_TIMEOUT);
+        if (socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'typing', user_id: me.id, user_name: me.name, role: me.role }));
+        }
+        showTypingIndicator(me.name, me.role);
+    }
+
+    function stopTyping() {
+        clearTimeout(typingTimer);
+        hideTypingIndicator();
+    }
+
+    function showTypingIndicator(name, role) {
+        const el = document.getElementById('typingIndicator');
+        if (!el) return;
+        const roleLabel = role === 'teacher' ? 'Ustoz' : 'Talaba';
+        el.textContent = name + ' (' + roleLabel + ') yozmoqda…';
+        el.hidden = false;
+        el.className = 'typing-indicator typing-indicator--show';
+    }
+
+    function hideTypingIndicator() {
+        const el = document.getElementById('typingIndicator');
+        if (!el) return;
+        el.hidden = true;
+        el.className = 'typing-indicator';
     }
 
     function onRaiseHand(msg) {
@@ -2338,6 +2415,16 @@
         renderPeople();
         refreshMediaTiles();
         toast(raised ? 'Qo‘l qo‘yildi — o‘qituvchi ko‘radi.' : 'Qo‘l yechildi.');
+    }
+
+    function onRemoteTyping(msg) {
+        const id = Number(msg.user_id);
+        if (!id || id === me.id) return;
+        const user = users.get(id);
+        if (!user) return;
+        showTypingIndicator(msg.user_name || 'Foydalanuvchi', msg.role);
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(hideTypingIndicator, TYPING_TIMEOUT);
     }
 
     /* ------------------------------------------------------------------
@@ -2374,6 +2461,44 @@
         const muted = ui.muteAllBtn.dataset.muted === '1';
         if (ui.muteAllText) ui.muteAllText.textContent = muted ? 'Hammasini yoqish' : 'Hammasini o‘chirish';
         ui.muteAllBtn.classList.toggle('ctrl-btn--muted', muted);
+    }
+
+    /* ------------------------------------------------------------------
+       TARMOQ SIFATI (ping ms)
+       ------------------------------------------------------------------ */
+    function updateNetworkIndicator() {
+        if (!ui.networkPingEl) return;
+        if (networkPingMs == null) {
+            ui.networkPingEl.textContent = '— ms';
+            ui.networkPingEl.className = 'network-ping network-ping--unknown';
+            return;
+        }
+        let klass = 'network-ping--good';
+        let color = '#22c55e';
+        if (networkPingMs > 200) { klass = 'network-ping--warn'; color = '#f59e0b'; }
+        if (networkPingMs > 500) { klass = 'network-ping--bad'; color = '#f43f5e'; }
+        ui.networkPingEl.textContent = networkPingMs + ' ms';
+        ui.networkPingEl.className = 'network-ping ' + klass;
+        ui.networkPingEl.style.setProperty('--ping-color', color);
+    }
+
+    /* ------------------------------------------------------------------
+       KLAVIATURA QISQA YO‘LLARI
+       M — mikrofon, C — kamera, E — ekran, B — doska, Q — chiqish,
+       H — qo‘l qo‘yish/yechtirish
+       ------------------------------------------------------------------ */
+    function onKeyDown(event) {
+        const target = event.target;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+        const key = event.key.toLowerCase();
+        switch (key) {
+            case 'm': event.preventDefault(); toggleMic(); break;
+            case 'c': event.preventDefault(); toggleCamera(); break;
+            case 'e': event.preventDefault(); if (isTeacher) toggleShareScreen(); break;
+            case 'b': event.preventDefault(); if (ui.toggleBoardBtn) ui.toggleBoardBtn.click(); break;
+            case 'q': event.preventDefault(); if (ui.leaveBtn) ui.leaveBtn.click(); break;
+            case 'h': event.preventDefault(); if (ui.raiseHandBtn) ui.raiseHandBtn.click(); break;
+        }
     }
 
     /* ------------------------------------------------------------------
@@ -2459,6 +2584,9 @@
         if (ui.peopleList) ui.peopleList.addEventListener('click', onPeopleAction);
 
         if (ui.chatForm) ui.chatForm.addEventListener('submit', submitChat);
+        if (ui.chatInput) {
+            ui.chatInput.addEventListener('input', startTyping);
+        }
 
         if (ui.leaveBtn) {
             ui.leaveBtn.addEventListener('click', () => {
@@ -2484,6 +2612,9 @@
                 await copyRoomLink();
             });
         }
+
+        // Klaviatura qisqa yo'llari
+        window.addEventListener('keydown', onKeyDown);
 
         // Ustoz yolg'iz bo'lganda — "Havolani o'quvchilarga yuborish"
         if (ui.stageShareBtn) {

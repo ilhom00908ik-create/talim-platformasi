@@ -73,6 +73,8 @@ CLIENT_MESSAGE_TYPES = {
     'cam-state',
     'speaking',
     'roster-sync',
+    # Ulanishni yashirin tekshirish (heartbeat):
+    'ping',
     # Real vaqt sinxronlash (holatda saqlanmasin, faqat guruhga yuborilsin):
     'whiteboard-draw',
     'whiteboard-clear',
@@ -161,6 +163,8 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
         # Standart holat: kamera yoniq, mikrofon yoniq (frontend ham shuni yuboradi)
         self._last_mic_state = False
         self._last_cam_state = True
+        self._last_pong = time.monotonic()
+        self._heartbeat_task = None
 
         # Xona to'lib ketmaganini tekshiramiz (mesh WebRTC uchun muhim):
         # har bir yangi peer barcha qatnashchilarga alohida ulanish ochadi.
@@ -177,6 +181,9 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
 
         await self.channel_layer.group_add(self.room_group_name, self.channel_name)
         await self.accept()
+        # Ulanishni yashirin tekshirish (heartbeat): har 5 soniyada ping yuboriladi,
+        # agar 15 soniya pong kelmasa — kanal yopiladi.
+        self._heartbeat_task = asyncio.ensure_future(self._heartbeat_loop())
 
     @database_sync_to_async
     def get_lesson(self, lesson_id):
@@ -444,6 +451,8 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
                 pass
         if hasattr(self, '_tasks'):
             self._tasks.clear()
+        if getattr(self, '_heartbeat_task', None):
+            self._heartbeat_task.cancel()
 
         if not hasattr(self, 'room_group_name'):
             return
@@ -531,6 +540,11 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
 
         if not self.joined:
             await self.join_room()
+
+        if message_type == 'ping':
+            await self.send_json({'type': 'pong', 'ts': data.get('ts')})
+            self._last_pong = time.monotonic()
+            return
 
         target_user_id = data.get('target_user_id')
         if target_user_id is not None:
@@ -801,6 +815,21 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             payload['raised'] = bool(data.get('raised'))
 
         await self.broadcast(payload, exclude_sender=True)
+
+    async def _heartbeat_loop(self):
+        """Har 5 soniyada ping yuboradi; 15 soniya pong yo'q bo'lsa kanalni yopadi."""
+        try:
+            while True:
+                await asyncio.sleep(5)
+                if time.monotonic() - self._last_pong > 15:
+                    await self.close(code=1006)
+                    return
+                try:
+                    await self.send_json({'type': 'ping', 'ts': time.monotonic()})
+                except Exception:  # noqa: BLE001 — kanal allaqachon yopilgan bo'lishi mumkin
+                    break
+        except asyncio.CancelledError:
+            pass
 
     async def kick_user(self, target_user_id):
         def mutate(state):

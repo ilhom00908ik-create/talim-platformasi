@@ -51,7 +51,7 @@
 
 .live-room button { font: inherit; color: inherit; }
 .live-room [hidden] { display: none !important; }
-.live-room svg { display: block; }
+.live-room svg { display: block; width: 20px; height: 20px; flex-shrink: 0; }
 
 /* Global glass panel mixin (class sifatida) */
 .glass {
