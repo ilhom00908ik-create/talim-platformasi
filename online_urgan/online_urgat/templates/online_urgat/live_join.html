@@ -5,54 +5,979 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>{{ lesson.title }} | Jonli dars</title>
-    <meta name="theme-color" content="#000000">
+    <meta name="theme-color" content="#05070c">
     <link rel="icon"
         href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%2322d3ee'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-    <link rel="stylesheet" href="{% static 'live_room.css' %}?v=22">
     <style>
-        /* ================= KRITIK GLASSMORPHISM (external CSS yo'q bo'lsa ham ish cho'zadi) ================= */
-        html, body.live-room { background: #070b14; color: #f8fafc; margin: 0; height: 100dvh; width: 100%; overflow-x: hidden; font-family: Inter, system-ui, sans-serif; }
-        .live-room svg { width: 20px; height: 20px; flex-shrink: 0; display: block; }
-        .live-room h1, .live-room h2, .live-room p, .live-room span, .live-room div, .live-room label, .live-room .people-name, .live-room .tile__name, .live-room .tile__label, .live-room .ctrl-btn span { color: #f8fafc !important; }
-        .live-room .muted, .live-room .room-header__sub, .live-room .chat-time, .live-room .timer__label { color: #cbd5e1 !important; }
-        .room-header, .stage, .side-card, .room-dock, .dock-group { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; box-shadow: 0 24px 60px -12px rgba(0,0,0,0.6); backdrop-filter: blur(16px) saturate(170%); -webkit-backdrop-filter: blur(16px) saturate(170%); }
-        .room-dock { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 12px; padding: 4px 2px; width: 100%; justify-content: center; }
-        .dock-group { display: flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 13px; background: rgba(255,255,255,0.10); border-color: rgba(34,211,238,0.35); }
-        .ctrl-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 13px; border-radius: 11px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.06); color: #f1f5f9; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-        .ctrl-btn svg { width: 15px; height: 15px; }
-        .ctrl-btn--on { background: rgba(34,197,94,0.16); border-color: rgba(34,197,94,0.45); color: #bbf7d0; }
-        .ctrl-btn--danger { background: rgba(220,38,38,0.9); border-color: rgba(248,113,113,0.5); color: #fecdd3; }
-        .tile { border-radius: 16px; overflow: hidden; background: #0c1017; border: 1px solid #1b2230; }
-        .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #0c1017; }
-        .tile__placeholder { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, rgba(22,32,51,0.6), #07090e 75%); }
-        .tile__label { position: absolute; left: 8px; bottom: 8px; z-index: 3; padding: 4px 9px; border-radius: 8px; font-size: 11.5px; font-weight: 600; color: #f8fafc; background: rgba(4,8,15,0.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); white-space: nowrap; overflow: hidden; }
-        /* Tarmoq sifati (ping) indikatori */
-        .network-ping { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+    </style>
+</head>
+
+<body class="live-room" data-role="{% if is_teacher %}teacher{% else %}student{% endif %}">
+</body>
+
+</html>
+    <style>
+        /* ==================================================================
+           JONLI DARS XONASI — MUSTAQIL GLASSMORPHISM DIZAYN
+           Tashqi CSS (live_room.css) ishlamasa ham to'liq ishlaydi.
+           ================================================================== */
+
+        /* ---------------------------------------------------------- reset */
+        *, *::before, *::after { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; }
+
+        html, body.live-room {
+            height: 100%;
+            width: 100%;
+            font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+            color: #f8fafc;
+            background: radial-gradient(circle at top left, #1e293b, #090d16 60%, #05070c);
+            background-attachment: fixed;
+            overflow: hidden;                     /* desktopda sahifa scroll qilmasin */
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .live-room svg { width: 18px; height: 18px; flex-shrink: 0; display: block; }
+        .live-room button { font-family: inherit; }
+        .live-room input { font-family: inherit; }
+
+        /* ------------------------------------------------------- 3 qismli app */
+        .room-app {
+            height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            padding-bottom: 92px;                 /* suzuvchi dock uchun joy */
+        }
+
+        .room-main {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* ================================================== 1. YUQORI HEADER */
+        .room-header {
+            height: 64px;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 0 20px;
+            margin: 12px 12px 0;
+            background: rgba(255, 255, 255, 0.06);
+            backdrop-filter: blur(18px) saturate(170%);
+            -webkit-backdrop-filter: blur(18px) saturate(170%);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 18px;
+            box-shadow: 0 18px 50px -14px rgba(0, 0, 0, 0.65);
+            white-space: nowrap;
+        }
+
+        /* chap blok: orqaga tugma + badge + dars nomi */
+        .room-header__left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+        }
+        .room-header__title-wrap {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+        #lessonTitle {
+            margin: 0;
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: -0.01em;
+            color: #f8fafc;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 280px;
+        }
+        .room-header__sub, .room-header__timer {
+            display: none;                        /* ixcham headerda yashirin */
+        }
+
+        /* markaz blok: Ustoz + taymer */
+        .room-header__center {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-shrink: 0;
+        }
+        .timer-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 14px;
+            border-radius: 999px;
+            background: rgba(34, 211, 238, 0.1);
+            border: 1px solid rgba(34, 211, 238, 0.25);
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #a5f3fc;
+        }
+        .timer__label { color: #94a3b8; font-size: 11.5px; font-weight: 500; }
+        #timerValue { font-variant-numeric: tabular-nums; color: #67e8f9; font-weight: 700; }
+
+        /* o'ng blok: qatnashchilar + ping + havola + panel */
+        .room-header__actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+
+        /* JONLI badge — yashil pulsatsiya */
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .pill--live {
+            color: #86efac;
+            background: rgba(34, 197, 94, 0.14);
+            border: 1px solid rgba(34, 197, 94, 0.35);
+        }
+        .pill--idle {
+            color: #fcd34d;
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(245, 158, 11, 0.35);
+        }
+        .pill__dot {
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            background: #22c55e;
+            box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+            animation: live-pulse 1.8s infinite;
+        }
+        .pill--idle .pill__dot { background: #f59e0b; box-shadow: none; animation: none; }
+        @keyframes live-pulse {
+            0%   { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+            70%  { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+        }
+        .pill--count {
+            color: #e2e8f0;
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+
+        /* umumiy tugma stili */
+        .ctrl-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            padding: 8px 14px;
+            border-radius: 11px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.07);
+            color: #f1f5f9;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background .2s, border-color .2s, transform .15s;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .ctrl-btn:hover { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.22); }
+        .ctrl-btn:active { transform: scale(0.97); }
+        .ctrl-btn--ghost { background: transparent; }
+        .ctrl-btn--on {
+            background: rgba(34, 197, 94, 0.16);
+            border-color: rgba(34, 197, 94, 0.45);
+            color: #bbf7d0;
+        }
+        .ctrl-btn--primary {
+            background: linear-gradient(135deg, #0ea5e9, #6366f1);
+            border-color: rgba(103, 232, 249, 0.4);
+            color: #fff;
+            box-shadow: 0 8px 22px -8px rgba(14, 165, 233, 0.55);
+        }
+        .ctrl-btn--danger {
+            background: rgba(225, 29, 72, 0.9);
+            border-color: rgba(248, 113, 113, 0.5);
+            color: #ffe4e6;
+        }
+        .ctrl-btn--danger:hover { background: rgba(244, 63, 94, 0.95); }
+        .ctrl-btn__level {
+            width: 34px; height: 4px;
+            border-radius: 2px;
+            background: rgba(255, 255, 255, 0.15);
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+        .ctrl-btn__level-fill {
+            display: block;
+            width: 0%; height: 100%;
+            border-radius: 2px;
+            background: linear-gradient(90deg, #22c55e, #84cc16);
+            transition: width .1s linear;
+        }
+        .ctrl-btn__icon { display: inline-flex; }
+
+        /* ping indikatori */
+        .network-ping { font-size: 10.5px; font-weight: 700; padding: 5px 10px; white-space: nowrap; }
         .network-ping--unknown { color: #94a3b8; background: rgba(148,163,184,0.12); border: 1px solid rgba(148,163,184,0.2); }
         .network-ping--good { color: var(--ping-color, #22c55e); background: rgba(34,197,94,0.12); border: 1px solid rgba(34,197,94,0.25); }
         .network-ping--warn { color: var(--ping-color, #f59e0b); background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.25); }
-        .network-ping--bad { color: var(--ping-color, #f43f5e); background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.25); }
-        /* Chat "yozilmoqda" indikatori */
-        .typing-indicator { font-size: 11px; font-style: italic; color: #94a3b8; padding: 4px 10px; margin: 0 10px 2px; border-radius: 6px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); }
-        .typing-indicator--show { animation: typing-pulse 1.4s infinite ease-in-out; }
-        @keyframes typing-pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.55; }
+        .network-ping--bad  { color: var(--ping-color, #f43f5e); background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.25); }
+
+        /* ================================================== 2. ASOSIY HUDUD */
+        .room-body {
+            flex: 1;
+            min-height: 0;
+            display: grid;
+            grid-template-columns: 1fr 340px;
+            gap: 16px;
+            padding: 16px;
+            overflow: hidden;
         }
-        /* Qollanilish qulayligi (a11y) — fokus chegaralari */
+
+        /* ------------------------------------------------ chap sahna (video/doska) */
+        .stage {
+            position: relative;
+            min-width: 0;
+            min-height: 0;
+            overflow: hidden;
+            border-radius: 20px;
+            background: rgba(255, 255, 255, 0.04);
+            backdrop-filter: blur(18px) saturate(160%);
+            -webkit-backdrop-filter: blur(18px) saturate(160%);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.6);
+        }
+
+        .stage__dock { position: absolute; inset: 0; padding: 8px; overflow: hidden; }
+        .grid-layout {
+            display: grid;
+            gap: 10px;
+            height: 100%;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            grid-auto-rows: 1fr;
+        }
+        .grid-layout:empty::after {
+            content: '';
+        }
+
+        /* video tile */
+        .tile {
+            position: relative;
+            border-radius: 14px;
+            overflow: hidden;
+            background: #0c1017;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            min-height: 0;
+        }
+        .tile video {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            background: #0c1017;
+        }
+        .tile video.is-mirrored { transform: scaleX(-1); }
+        .tile video.is-hidden { visibility: hidden; }
+        .tile__placeholder {
+            position: absolute; inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: radial-gradient(circle at 50% 40%, rgba(30, 41, 59, 0.85), #0a0e16 80%);
+        }
+        .tile__placeholder span, .stage-hint__avatar {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 26px;
+            font-weight: 800;
+            color: #fff;
+        }
+        .tile__placeholder span {
+            width: 72px; height: 72px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #0ea5e9, #6366f1);
+            box-shadow: 0 12px 30px -8px rgba(14, 165, 233, 0.5);
+        }
+        .tile__label {
+            position: absolute;
+            left: 10px; bottom: 10px;
+            z-index: 3;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 10px;
+            border-radius: 9px;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #f8fafc;
+            background: rgba(4, 8, 15, 0.72);
+            backdrop-filter: blur(6px);
+            -webkit-backdrop-filter: blur(6px);
+            white-space: nowrap;
+            max-width: calc(100% - 20px);
+            overflow: hidden;
+        }
+        .tile__name { overflow: hidden; text-overflow: ellipsis; }
+        .tile__role {
+            color: #67e8f9;
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+        }
+        .tile__hand { color: #fbbf24; font-size: 12px; }
+        .tile__toolbar {
+            position: absolute;
+            right: 8px; top: 8px;
+            z-index: 4;
+            display: flex;
+            gap: 6px;
+        }
+        .tile.is-maximized { grid-column: 1 / -1; grid-row: 1 / -1; }
+        .tile-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px; height: 30px;
+            padding: 0;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(4, 8, 15, 0.6);
+            color: #e2e8f0;
+            cursor: pointer;
+            backdrop-filter: blur(6px);
+            -webkit-backdrop-filter: blur(6px);
+        }
+        .tile-btn:hover { background: rgba(255, 255, 255, 0.15); }
+        .tile-btn.is-muted { color: #fca5a5; }
+        .tile-btn.is-on { color: #86efac; }
+        .tile-btn svg { width: 15px; height: 15px; }
+
+        /* ovoz metri */
+        .meter {
+            position: relative;
+            width: 100%;
+            height: 4px;
+            border-radius: 2px;
+            background: rgba(255, 255, 255, 0.1);
+            overflow: hidden;
+        }
+        .meter__fill {
+            display: block;
+            height: 100%;
+            width: 0%;
+            border-radius: 2px;
+            background: linear-gradient(90deg, #22c55e, #a3e635);
+            transition: width .1s linear;
+        }
+        .tile__meter { position: absolute; left: 10px; right: 10px; bottom: 44px; z-index: 3; }
+
+        /* mic badge (tile ichida) */
+        .mic-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 18px; height: 18px;
+            flex-shrink: 0;
+        }
+        .mic-badge svg { width: 13px; height: 13px; }
+        .mic-badge.is-muted { color: #f87171; }
+        .mic-badge.is-live { color: #4ade80; }
+        .mic-badge.is-live::before {
+            content: '';
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            background: #4ade80;
+            box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7);
+            animation: live-pulse 1.6s infinite;
+        }
+        .people-mic .mic-badge.is-muted { color: #f87171; }
+
+        /* ekran qatlami */
+        .stage__screen {
+            position: absolute; inset: 0;
+            display: none;
+            background: #05070c;
+            z-index: 2;
+        }
+        .stage.screen-mode .stage__screen { display: block; }
+        .stage.screen-mode .stage__dock { display: none; }
+        .stage__screen video {
+            width: 100%; height: 100%;
+            object-fit: contain;
+        }
+        .stage__screen-empty {
+            position: absolute; inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
+        /* sahna ustki indikatorlari */
+        .stage__topbar {
+            position: absolute;
+            left: 12px; top: 12px;
+            z-index: 5;
+            display: flex;
+            gap: 8px;
+            pointer-events: none;
+        }
+        .stage-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #e2e8f0;
+            background: rgba(4, 8, 15, 0.7);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+        }
+        .stage-chip--screen { color: #a5f3fc; border-color: rgba(34, 211, 238, 0.3); }
+
+        /* screen rejimida pastdagi qatnashchilar lentasi */
+        .stage__strip {
+            position: absolute;
+            left: 0; right: 0; bottom: 0;
+            z-index: 5;
+            padding: 10px 12px;
+            overflow-x: auto;
+        }
+        .strip { display: flex; gap: 8px; }
+        .strip .tile {
+            flex: 0 0 160px;
+            height: 96px;
+        }
+
+        /* kutish holati (kamera yo'q) */
+        .stage-hint {
+            position: absolute; inset: 0;
+            z-index: 6;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            gap: 14px;
+            padding: 32px;
+            background: radial-gradient(circle at 50% 35%, rgba(30, 41, 59, 0.55), rgba(5, 7, 12, 0.92) 75%);
+        }
+        .stage-hint__avatar {
+            width: 72px; height: 72px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #0ea5e9, #6366f1);
+            box-shadow: 0 14px 36px -10px rgba(14, 165, 233, 0.6), inset 0 0 0 3px rgba(255, 255, 255, 0.15);
+        }
+        .stage-hint h2 {
+            margin: 0;
+            font-size: 20px;
+            font-weight: 800;
+            color: #f8fafc;
+            letter-spacing: -0.02em;
+        }
+        .stage-hint p {
+            margin: 0;
+            max-width: 460px;
+            font-size: 13.5px;
+            line-height: 1.65;
+            color: #94a3b8;
+        }
+        .stage-hint__share {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 18px;
+            border-radius: 12px;
+            border: 1px solid rgba(34, 211, 238, 0.35);
+            background: linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(99, 102, 241, 0.2));
+            color: #a5f3fc;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .stage-hint__share:hover { background: linear-gradient(135deg, rgba(14, 165, 233, 0.32), rgba(99, 102, 241, 0.32)); }
+        .stage-hint__dots { display: flex; gap: 6px; }
+        .stage-hint__dots span {
+            width: 6px; height: 6px;
+            border-radius: 50%;
+            background: rgba(148, 163, 184, 0.4);
+        }
+
+        /* ------------------------------------------------ doska (whiteboard) */
+        .stage__board {
+            position: absolute; inset: 0;
+            z-index: 3;
+            display: flex;
+            flex-direction: column;
+            background: #10141d;
+        }
+        .stage__board[hidden] { display: none; }
+        #whiteboard { flex: 1; width: 100%; height: 100%; cursor: crosshair; touch-action: none; display: block; }
+        .board-toolbar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            background: rgba(15, 20, 29, 0.9);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+        }
+        .board-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 34px; height: 34px;
+            padding: 0;
+            border-radius: 9px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(255, 255, 255, 0.05);
+            color: #cbd5e1;
+            cursor: pointer;
+        }
+        .board-btn:hover { background: rgba(255, 255, 255, 0.12); }
+        .board-btn--active {
+            background: linear-gradient(135deg, #0ea5e9, #6366f1);
+            border-color: rgba(103, 232, 249, 0.4);
+            color: #fff;
+        }
+        .board-btn--danger:hover { background: rgba(244, 63, 94, 0.25); border-color: rgba(248, 113, 113, 0.4); color: #fda4af; }
+        .board-sep { width: 1px; height: 22px; background: rgba(255, 255, 255, 0.12); }
+        .board-color input[type="color"] {
+            width: 34px; height: 34px;
+            padding: 0; border: none;
+            border-radius: 9px;
+            background: transparent;
+            cursor: pointer;
+        }
+        .board-range input[type="range"] { accent-color: #22d3ee; }
+        .board-empty {
+            position: absolute;
+            left: 50%; top: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            pointer-events: none;
+            max-width: 420px;
+        }
+        .board-empty__icon { font-size: 40px; margin-bottom: 10px; }
+        .board-empty h3 { margin: 0 0 8px; font-size: 18px; color: #f8fafc; }
+        .board-empty p { margin: 0; font-size: 13px; line-height: 1.6; color: #94a3b8; }
+
+        /* ---------------------------------------------------------- PIP ustoz */
+        .pip {
+            position: absolute;
+            right: 16px;
+            bottom: 16px;   /* pastda — banner va indikatorlarni yopmasin */
+            z-index: 7;
+            width: 220px;
+            height: 132px;
+            border-radius: 14px;
+            overflow: hidden;
+            background: #0c1017;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            box-shadow: 0 20px 48px -12px rgba(0, 0, 0, 0.7);
+        }
+        .pip video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .pip video.is-hidden { visibility: hidden; }
+        .pip__photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .pip .tile__placeholder span { width: 48px; height: 48px; font-size: 18px; }
+        .pip__ring {
+            position: absolute; inset: 0;
+            border-radius: 14px;
+            pointer-events: none;
+            border: 2px solid transparent;
+        }
+        .pip__ring.is-speaking { border-color: rgba(74, 222, 128, 0.8); box-shadow: inset 0 0 14px rgba(74, 222, 128, 0.25); }
+        .pip__meter { position: absolute; left: 10px; right: 10px; bottom: 4px; z-index: 4; height: 3px; }
+        .pip.is-maximized {
+            width: 100%; height: 100%;
+            border-radius: 0;
+            right: 0; bottom: 0;
+            z-index: 8;
+        }
+        /* hidden atributli elementlar har qanday holatda ko'rinmasin */
+        .stage-chip[hidden] { display: none !important; }
+
+        /* ================================================== 3. O'NG SIDEBAR */
+        .room-side { display: flex; min-height: 0; min-width: 0; }
+        .room-side[hidden] { display: none; }
+        .side-card {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            border-radius: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(18px) saturate(160%);
+            -webkit-backdrop-filter: blur(18px) saturate(160%);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.6);
+        }
+
+        /* shisha tablar */
+        .tabs {
+            display: flex;
+            gap: 6px;
+            padding: 12px 12px 0;
+            flex-shrink: 0;
+        }
+        .tab-btn {
+            flex: 1;
+            padding: 9px 12px;
+            border-radius: 11px;
+            border: 1px solid transparent;
+            background: transparent;
+            color: #94a3b8;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all .2s;
+            white-space: nowrap;
+        }
+        .tab-btn:hover { color: #e2e8f0; background: rgba(255, 255, 255, 0.05); }
+        .tab-btn { color: #8ea0b5; }
+        .tab-btn--active {
+            color: #fff;
+            background: rgba(255, 255, 255, 0.09);
+            border-color: rgba(255, 255, 255, 0.14);
+            box-shadow: inset 0 -2px 0 0 #22d3ee;
+        }
+
+        .tab-panel {
+            flex: 1;
+            min-height: 0;
+            display: none;
+            flex-direction: column;
+            padding: 12px;
+            overflow: hidden;
+        }
+        .tab-panel--active { display: flex; }
+
+        /* chat */
+        .chat-list {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            padding-right: 4px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255,255,255,0.18) transparent;
+        }
+        .chat-list::-webkit-scrollbar { width: 5px; }
+        .chat-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 3px; }
+        .chat-item {
+            padding: 9px 12px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            font-size: 13px;
+            line-height: 1.5;
+            color: #e2e8f0;
+            overflow-wrap: anywhere;
+        }
+        .chat-item--me { background: rgba(14, 165, 233, 0.12); border-color: rgba(34, 211, 238, 0.22); }
+        .chat-item--system {
+            background: transparent;
+            border: none;
+            color: #94a3b8;
+            font-size: 12px;
+            text-align: center;
+            padding: 4px;
+        }
+        .chat-item__meta {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 3px;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #67e8f9;
+        }
+        .chat-item--me .chat-item__meta { color: #a5f3fc; }
+        .chat-role {
+            font-size: 9.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            padding: 2px 6px;
+            border-radius: 5px;
+            background: rgba(99, 102, 241, 0.25);
+            color: #c7d2fe;
+        }
+        .chat-role--teacher { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+        .chat-time { color: #64748b; font-weight: 500; font-size: 10.5px; }
+        .chat-item__body { color: #f1f5f9; }
+
+        .chat-form {
+            display: flex;
+            gap: 8px;
+            padding-top: 10px;
+            flex-shrink: 0;
+        }
+        .chat-form input {
+            flex: 1;
+            min-width: 0;
+            padding: 11px 14px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.08);
+            color: #fff;
+            font-size: 13px;
+            outline: none;
+            transition: border-color .2s;
+        }
+        .chat-form input::placeholder { color: #64748b; }
+        .chat-form input:focus { border-color: rgba(34, 211, 238, 0.5); }
+        .chat-form .ctrl-btn { padding: 11px 16px; }
+
+        .typing-indicator {
+            flex-shrink: 0;
+            font-size: 11px;
+            font-style: italic;
+            color: #94a3b8;
+            padding: 4px 10px;
+            margin-top: 4px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .typing-indicator--show { animation: typing-pulse 1.4s infinite ease-in-out; }
+        @keyframes typing-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+        /* qatnashchilar */
+        .people-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 2px 4px 10px;
+            flex-shrink: 0;
+        }
+        .people-header h2 {
+            margin: 0;
+            font-size: 13.5px;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+        .people-list {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding-right: 4px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255,255,255,0.18) transparent;
+        }
+        .people-list::-webkit-scrollbar { width: 5px; }
+        .people-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 3px; }
+        .people-empty {
+            text-align: center;
+            color: #64748b;
+            font-size: 12.5px;
+            padding: 24px 0;
+        }
+        .people-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 10px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+        }
+        .people-row.is-me { border-color: rgba(34, 211, 238, 0.25); background: rgba(14, 165, 233, 0.08); }
+        .people-avatar {
+            width: 36px; height: 36px;
+            border-radius: 50%;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12.5px;
+            font-weight: 800;
+            color: #fff;
+            background: linear-gradient(135deg, #0ea5e9, #6366f1);
+        }
+        .people-info { flex: 1; min-width: 0; }
+        .people-name {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #f1f5f9;
+        }
+        .people-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .people-sub { margin-top: 4px; }
+        .people-actions { display: flex; gap: 5px; flex-shrink: 0; }
+        .tag {
+            font-size: 9.5px;
+            font-weight: 700;
+            padding: 2px 6px;
+            border-radius: 5px;
+            background: rgba(148, 163, 184, 0.18);
+            color: #cbd5e1;
+            white-space: nowrap;
+        }
+        .tag--host { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+        .tag--hand { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+
+        /* ================================================== 4. SUZUVCHI DOCK */
+        .room-dock {
+            position: fixed;
+            left: 50%;
+            bottom: 16px;
+            transform: translateX(-50%);
+            z-index: 50;
+            display: flex;
+            flex-wrap: nowrap;              /* desktopda FAQAT bitta qator */
+            justify-content: center;
+            align-items: center;
+            gap: 6px;
+            max-width: calc(100% - 24px);
+            padding: 8px;
+            border-radius: 22px;
+            background: rgba(255, 255, 255, 0.07);
+            backdrop-filter: blur(22px) saturate(180%);
+            -webkit-backdrop-filter: blur(22px) saturate(180%);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            box-shadow: 0 26px 60px -14px rgba(0, 0, 0, 0.7);
+        }
+        .room-dock[hidden] { display: none; }
+        .dock-group {
+            display: flex;
+            flex-wrap: nowrap;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 4px 6px;
+            border-radius: 16px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            max-width: 100%;
+        }
+        .dock-group--media { border-color: rgba(34, 211, 238, 0.2); }
+        .room-dock .ctrl-btn { padding: 8px 11px; font-size: 12px; }
+        .room-dock .ctrl-btn__level { width: 24px; }
+        /* Kichik ekranlarda dock ikki qatorga tushishi mumkin (inputni yopmasligi uchun) */
+        @media (max-width: 1180px) and (min-width: 981px) {
+            .room-app { padding-bottom: 150px; }
+        }
+        @media (max-width: 980px) {
+            .room-dock { flex-wrap: wrap; }
+            .dock-group { flex-wrap: wrap; }
+        }
+        .room-dock .ctrl-btn svg { width: 16px; height: 16px; }
+
+        /* ============================================== banner / toast / hint */
+        .media-banner, .audio-hint {
+            position: fixed;
+            left: calc((100% - 372px) / 2);   /* sahna markazi — sidebar bilan to'qnashmasin */
+            top: 88px;
+            transform: translateX(-50%);
+            max-width: min(92vw, 780px);
+            z-index: 90;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 16px;
+            border-radius: 14px;
+            background: rgba(20, 26, 40, 0.92);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(245, 158, 11, 0.4);
+            color: #fde68a;
+            font-size: 13px;
+            font-weight: 600;
+            box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.7);
+        }
+        .media-banner[hidden], .audio-hint[hidden] { display: none; }
+        .media-banner__icon { display: inline-flex; color: #fbbf24; }
+
+        .remote-audio-layer { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+        .toast-stack {
+            position: fixed;
+            left: calc((100% - 372px) / 2);   /* sahna markazi — PiP bilan to'qnashmasin */
+            bottom: 110px;
+            transform: translateX(-50%);
+            z-index: 60;                      /* PiP (7) dan past, dock (50) ga tegmasin */
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            pointer-events: none;
+            max-width: min(90vw, 480px);
+        }
+        .toast {
+            padding: 10px 18px;
+            border-radius: 12px;
+            background: rgba(15, 20, 30, 0.92);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: #f1f5f9;
+            font-size: 13px;
+            font-weight: 600;
+            box-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.7);
+            animation: toast-in .25s ease;
+        }
+        @keyframes toast-in {
+            from { opacity: 0; transform: translateY(8px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+        .toast--error { border-color: rgba(244, 63, 94, 0.55); color: #fecdd3; }
+        .toast--warn  { border-color: rgba(245, 158, 11, 0.55); color: #fde68a; }
+
+        /* a11y fokus */
         .live-room button:focus-visible,
         .live-room input:focus-visible,
-        .live-room a:focus-visible {
-            outline: 2px solid #22d3ee;
-            outline-offset: 2px;
+        .live-room a:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
+
+        /* ================================================== MOBIL MOSLASHTIRISH */
+        @media (max-width: 980px) {
+            html, body.live-room { overflow: auto; }
+            .room-app { height: auto; min-height: 100dvh; padding-bottom: 110px; }
+            .room-body { grid-template-columns: 1fr; padding: 12px; }
+            .stage { min-height: 320px; }
+            .room-side { min-height: 380px; }
+            .room-header { margin: 10px 10px 0; padding: 0 12px; gap: 8px; }
+            #lessonTitle { max-width: 140px; }
+            .room-header .ctrl-btn span { display: none; }   /* ikonka rejimi */
+            .room-header .ctrl-btn { padding: 8px 10px; }
+            .pip { width: 150px; height: 92px; }
         }
-        .live-room button:focus-visible { outline-color: #67e8f9; }
-        /* Xatolik xabarlari (toast) uchun qo‘shimcha ranglar */
-        .toast--error { border-color: rgba(244,63,94,0.55); color: #fecdd3; }
-        .toast--warn { border-color: rgba(245,158,11,0.55); color: #fde68a; }
+        @media (max-width: 640px) {
+            .room-dock { border-radius: 20px; padding: 8px; gap: 6px; }
+            .dock-group { border: none; background: transparent; padding: 0; }
+            .room-dock .ctrl-btn span { font-size: 11px; }
+        }
     </style>
 </head>
 
@@ -90,26 +1015,39 @@
         <main class="room-main">
             <!-- ===================================================== header -->
             <header class="room-header">
-                <button id="backToPanelBtn" type="button" class="ctrl-btn ctrl-btn--ghost"
-                    title="Panelga qaytish" aria-label="Panelga qaytish">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M15 18l-6-6 6-6" />
-                    </svg>
-                    <span>Panelga qaytish</span>
-                </button>
-                <div class="room-header__title-wrap">
+                <div class="room-header__left">
+                    <button id="backToPanelBtn" type="button" class="ctrl-btn ctrl-btn--ghost"
+                        title="Panelga qaytish" aria-label="Panelga qaytish">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M15 18l-6-6 6-6" />
+                        </svg>
+                        <span>Panelga qaytish</span>
+                    </button>
                     <span id="liveBadge" class="pill pill--live{% if not is_live %} pill--idle{% endif %}">
                         <span class="pill__dot"></span>
                         <span id="liveBadgeText" data-is-live="{% if is_live %}1{% else %}0{% endif %}">{% if is_live %}JONLI{% else %}KUTILMOQDA{% endif %}</span>
                     </span>
-                    <h1 id="lessonTitle">{{ lesson.title }}</h1>
-                    <div class="room-header__sub" id="lessonSubject">{{ lesson.subject|default:'Umumiy dars' }} · Ustoz: {{ teacher_name }}</div>
-                    <div class="room-header__timer" id="lessonTimer">
+                    <div class="room-header__title-wrap">
+                        <h1 id="lessonTitle">{{ lesson.title }}</h1>
+                    </div>
+                </div>
+
+                <div class="room-header__center">
+                    <span class="pill pill--count" title="Ustoz">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                            <circle cx="9" cy="7" r="4"></circle>
+                        </svg>
+                        <span>Ustoz: {{ teacher_name }}</span>
+                    </span>
+                    <div class="timer-pill">
                         <span class="timer__label">Dars taymeri</span>
                         <span id="timerValue">00:00:00</span>
                     </div>
                 </div>
+
                 <div class="room-header__actions">
                     <span class="pill pill--count" title="Qatnashchilar soni">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -118,8 +1056,8 @@
                             <circle cx="9" cy="7" r="4"></circle>
                         </svg>
                         <span id="participantCountNum">1</span>
-                    <span id="networkPing" class="pill pill--count network-ping network-ping--unknown" title="Serverga ping">— ms</span>
                     </span>
+                    <span id="networkPing" class="network-ping network-ping--unknown" title="Serverga ping">— ms</span>
                     <button id="copyRoomLink" type="button" class="ctrl-btn ctrl-btn--ghost"
                         title="Dars havolasini nusxalash" aria-label="Havola nusxalash">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -141,142 +1079,176 @@
                 </div>
             </header>
 
-            <!-- ====================================================== stage -->
-            <div class="stage" id="stageView">
-                <!-- Interaktiv doska qatlami (HTML5 Canvas) -->
-                <div class="stage__board" id="boardLayer" hidden>
-                    <canvas id="whiteboard"></canvas>
-                    <div class="board-toolbar" id="boardToolbar">
-                        <button type="button" class="board-btn board-btn--active" data-tool="pen" title="Qalam">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-                                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M12 19l7-7 3 3-7 7-5-7z" />
-                                <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18z" />
-                            </svg>
-                        </button>
-                        <button type="button" class="board-btn" data-tool="marker" title="Marker">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-                                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M12 19l7-7 3 3-7 7-5-7z" />
-                                <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18z" />
-                            </svg>
-                        </button>
-                        <button type="button" class="board-btn" data-tool="eraser" title="O'chirgich">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-                                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2h-5a2 2 0 0 0-2 2v-2a2 2 0 0 0-2-2z" />
-                            </svg>
-                        </button>
-                        <button type="button" class="board-btn" data-tool="text" title="Matn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-                                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v2h6l-4-4z" />
-                                <path d="M11 13v2" />
-                            </svg>
-                        </button>
-                        <div class="board-sep"></div>
-                        <label class="board-color" title="Rang">
-                            <input type="color" id="boardColor" value="#22d3ee">
-                        </label>
-                        <label class="board-range" title="Qalinlik">
-                            <input type="range" id="boardThickness" min="2" max="20" value="4">
-                        </label>
-                        <button type="button" class="board-btn board-btn--danger" id="boardClear" title="Tozalash">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-                                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <polyline points="3 6 5 6 21 6" />
-                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                            </svg>
-                        </button>
+            <!-- ============================================ asosiy 2 ustunli hudud -->
+            <div class="room-body">
+                <!-- ====================================================== stage -->
+                <div class="stage" id="stageView">
+                    <!-- Interaktiv doska qatlami (HTML5 Canvas) -->
+                    <div class="stage__board" id="boardLayer" hidden>
+                        <div class="board-toolbar" id="boardToolbar">
+                            <button type="button" class="board-btn board-btn--active" data-tool="pen" title="Qalam">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 19l7-7 3 3-7 7-5-7z" />
+                                    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18z" />
+                                </svg>
+                            </button>
+                            <button type="button" class="board-btn" data-tool="marker" title="Marker">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 19l7-7 3 3-7 7-5-7z" />
+                                    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18z" />
+                                </svg>
+                            </button>
+                            <button type="button" class="board-btn" data-tool="eraser" title="O'chirgich">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2h-5a2 2 0 0 0-2 2v-2a2 2 0 0 0-2-2z" />
+                                </svg>
+                            </button>
+                            <button type="button" class="board-btn" data-tool="text" title="Matn">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v2h6l-4-4z" />
+                                    <path d="M11 13v2" />
+                                </svg>
+                            </button>
+                            <div class="board-sep"></div>
+                            <label class="board-color" title="Rang">
+                                <input type="color" id="boardColor" value="#22d3ee">
+                            </label>
+                            <label class="board-range" title="Qalinlik">
+                                <input type="range" id="boardThickness" min="2" max="20" value="4">
+                            </label>
+                            <button type="button" class="board-btn board-btn--danger" id="boardClear" title="Tozalash">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <polyline points="3 6 5 6 21 6" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                </svg>
+                            </button>
+                        </div>
+                        <canvas id="whiteboard"></canvas>
+                        <div class="board-empty" id="boardEmpty">
+                            <div class="board-empty__icon">&#128220;</div>
+                            <h3>Interaktiv doska</h3>
+                            <p>Doska rejimida chizishingiz, matn yozishingiz va barcha qatnashchilarga real vaqtda ko‘rsatishingiz mumkin.</p>
+                        </div>
                     </div>
-                    <div class="board-empty" id="boardEmpty">
-                        <div class="board-empty__icon">&#128220;</div>
-                        <h3>Interaktiv doska</h3>
-                        <p>Doska rejimida chizishingiz, matn yozishingiz va barcha qatnashchilarga real vaqtda ko‘rsatishingiz mumkin.</p>
+
+                    <!-- 1) Grid: ekran uzatilmasa, qora fonda barcha o'quvchilar to'ri -->
+                    <div class="stage__dock" id="stageDock">
+                        <div class="grid-layout" id="videoGrid"></div>
                     </div>
-                </div>
 
-                <!-- 1) Grid: ekran uzatilmasa, qora fonda barcha o'quvchilar to'ri -->
-                <div class="stage__dock" id="stageDock">
-                    <div class="grid-layout" id="videoGrid"></div>
-                </div>
-
-                <!-- 2) Screen: ustoz ekrani butun katta maydonni egallaydi -->
-                <div class="stage__screen" id="screenLayer" aria-hidden="true">
-                    <video id="screenVideo" autoplay playsinline></video>
-                    <div class="stage__screen-empty" id="screenEmpty" hidden>Ekran yuklanmoqda…</div>
-                </div>
-
-                <!-- 3) Ustoz oynachasi — HAR DOIM ustki qatlamda (grid rejimida ham) -->
-                <div class="pip" id="pipWindow" hidden>
-                    <video id="pipVideo" autoplay playsinline muted></video>
-                    <img id="pipPhoto" class="pip__photo" src="{% if teacher_photo %}{{ teacher_photo }}{% endif %}" alt="" hidden>
-                    <div class="tile__placeholder" id="pipPlaceholder" hidden><span id="pipInitials">{{ teacher_initial }}</span></div>
-                    <div class="pip__ring" id="pipRing"></div>
-                    <div class="tile__label">
-                        <span class="mic-badge" id="pipMic"></span>
-                        <span class="tile__name" id="pipName">{{ teacher_name }}</span>
-                        <span class="tile__role">Ustoz</span>
+                    <!-- 2) Screen: ustoz ekrani butun katta maydonni egallaydi -->
+                    <div class="stage__screen" id="screenLayer" aria-hidden="true">
+                        <video id="screenVideo" autoplay playsinline></video>
+                        <div class="stage__screen-empty" id="screenEmpty" hidden>Ekran yuklanmoqda…</div>
                     </div>
-                    <div class="tile__toolbar">
-                        <button type="button" class="tile-btn" data-pip-max title="Kattalashtirish / kichraytirish">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+
+                    <!-- 3) Ustoz oynachasi — HAR DOIM ustki qatlamda (grid rejimida ham) -->
+                    <div class="pip" id="pipWindow" hidden>
+                        <video id="pipVideo" autoplay playsinline muted></video>
+                        <img id="pipPhoto" class="pip__photo" src="{% if teacher_photo %}{{ teacher_photo }}{% endif %}" alt="" hidden>
+                        <div class="tile__placeholder" id="pipPlaceholder" hidden><span id="pipInitials">{{ teacher_initial }}</span></div>
+                        <div class="pip__ring" id="pipRing"></div>
+                        <div class="tile__label">
+                            <span class="mic-badge" id="pipMic"></span>
+                            <span class="tile__name" id="pipName">{{ teacher_name }}</span>
+                            <span class="tile__role">Ustoz</span>
+                        </div>
+                        <div class="tile__toolbar">
+                            <button type="button" class="tile-btn" data-pip-max title="Kattalashtirish / kichraytirish">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                                    stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M15 3h6v6" />
+                                    <path d="M9 21H3v-6" />
+                                    <path d="M21 3l-7 7" />
+                                    <path d="M3 21l7-7" />
+                                </svg>
+                            </button>
+                        </div>
+                        <div class="meter pip__meter">
+                            <div class="meter__fill" id="pipMeter"></div>
+                        </div>
+                    </div>
+
+                    <!-- 4) Sahna ustki qatlami: indikatorlar -->
+                    <div class="stage__topbar">
+                        <div class="stage-chip" id="speakingChip" hidden>
+                            <span class="mic-badge is-live"></span>
+                            <span id="speakingName"></span> gapiradi
+                        </div>
+                        <div class="stage-chip stage-chip--screen" id="screenChip" hidden>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                                 stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M15 3h6v6" />
-                                <path d="M9 21H3v-6" />
-                                <path d="M21 3l-7 7" />
-                                <path d="M3 21l7-7" />
+                                <rect x="2" y="3" width="20" height="14" rx="2" />
+                                <line x1="8" y1="21" x2="16" y2="21" />
+                                <line x1="12" y1="17" x2="12" y2="21" />
                             </svg>
+                            <span id="screenChipText">Ustoz ekrani</span>
+                        </div>
+                    </div>
+
+                    <!-- 5) Screen rejimida pastdagi qatnashchilar lentasi -->
+                    <div class="stage__strip" id="stageStrip" hidden>
+                        <div class="strip" id="stripList"></div>
+                    </div>
+
+                    <!-- 6) Kutish holati (peer ulanishlari tugagach JS yashiradi) -->
+                    <div class="stage-hint" id="stageHint">
+                        <div class="stage-hint__avatar">{{ display_initials }}</div>
+                        <h2>{{ lesson.title }}</h2>
+                        <p id="stageHintText">{% if is_teacher %}
+                            Kamera va mikrofon ruxsatini bering. Dars boshlangach bu yerda qatnashchilar to'ri
+                            (grid) shaklida chiqadi. Kamerangiz o'chirilgan bo'lsa "Interaktiv doska" yoki "Ekranni uzatish" dan foydalaning.{% else %}
+                            Dars boshlanishini kuting. Ustoz darsga kirgach, bu yerda qatnashchilar to'ri (grid)
+                            shaklida chiqadi.{% endif %}
+                        </p>
+                        {# Ustoz yolg'iz bo'lganda — o'quvchilarni chaqirish uchun havola #}
+                        <button id="stageShareBtn" type="button" class="stage-hint__share" hidden>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                            </svg>
+                            <span>Havolani o'quvchilarga yuborish</span>
                         </button>
-                    </div>
-                    <div class="meter pip__meter">
-                        <div class="meter__fill" id="pipMeter"></div>
+                        <div class="stage-hint__dots"><span></span><span></span></div>
                     </div>
                 </div>
 
-                <!-- 4) Sahna ustki qatlami: indikatorlar -->
-                <div class="stage__topbar">
-                    <div class="stage-chip" id="speakingChip" hidden>
-                        <span class="mic-badge is-live"></span>
-                        <span id="speakingName"></span> gapiradi
-                    </div>
-                    <div class="stage-chip stage-chip--screen" id="screenChip" hidden>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                            stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="2" y="3" width="20" height="14" rx="2" />
-                            <line x1="8" y1="21" x2="16" y2="21" />
-                            <line x1="12" y1="17" x2="12" y2="21" />
-                        </svg>
-                        <span id="screenChipText">Ustoz ekrani</span>
-                    </div>
-                </div>
+                <!-- ==================================== o'ng glass sidebar (tablar) -->
+                <aside class="room-side" id="roomSide">
+                    <section class="side-card">
+                        <div class="tabs" role="tablist">
+                            <button class="tab-btn tab-btn--active" id="tabChat" data-tab="chat" role="tab"
+                                aria-selected="true">Jonli Chat</button>
+                            <button class="tab-btn" id="tabPeople" data-tab="people" role="tab" aria-selected="false">
+                                Qatnashchilar
+                            </button>
+                        </div>
 
-                <!-- 5) Screen rejimida pastdagi qatnashchilar lentasi -->
-                <div class="stage__strip" id="stageStrip" hidden>
-                    <div class="strip" id="stripList"></div>
-                </div>
+                        <div class="tab-panel tab-panel--active" id="panelChat" role="tabpanel">
+                            <div id="chatMessages" class="chat-list" aria-live="polite"></div>
+                            <div id="typingIndicator" class="typing-indicator" hidden></div>
+                            <form id="chatForm" class="chat-form" autocomplete="off">
+                                <input id="chatInput" type="text" maxlength="500" placeholder="Xabar yozing…"
+                                    aria-label="Chat xabari">
+                                <button type="submit" class="ctrl-btn ctrl-btn--primary" title="Yuborish">Yuborish</button>
+                            </form>
+                        </div>
 
-                <!-- 6) Kutish holati (peer ulanishlari tugagach JS yashiradi) -->
-                <div class="stage-hint" id="stageHint">
-                    <div class="stage-hint__avatar">{{ display_initials }}</div>
-                    <h2>{{ lesson.title }}</h2>
-                    <p id="stageHintText">{% if is_teacher %}
-                        Kamera va mikrofon ruxsatini bering. Dars boshlangach bu yerda qatnashchilar qora fonda to'ri
-                        (grid) shaklida chiqadi. Kamerangiz o'chirilgan bo'lsa "Interaktiv doska" yoki "Ekranni uzatish" dan foydalaning. Istasangiz "Ekranni uzatish" tugmasi bilan ekraningizni ko'rsating.{% else %}
-                        Dars boshlanishini kuting. Ustoz darsga kirgach, bu yerda qatnashchilar qora fonda to'ri (grid)
-                        shaklida chiqadi.{% endif %}
-                    </p>
-                    {# Ustoz yolg'iz bo'lganda — o'quvchilarni chaqirish uchun havola #}
-                    <button id="stageShareBtn" type="button" class="stage-hint__share" hidden>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                            stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                        </svg>
-                        <span>Havolani o'quvchilarga yuborish</span>
-                    </button>
-                    <div class="stage-hint__dots"><span></span><span></span></div>
-                </div>
+                        <div class="tab-panel" id="panelPeople" role="tabpanel">
+                            <div class="people-header">
+                                <h2>Qatnashchilar</h2>
+                                <span id="peopleCount" class="pill pill--count">1</span>
+                            </div>
+                            <div id="peopleList" class="people-list"></div>
+                        </div>
+                    </section>
+                </aside>
             </div>
 
             <!-- ================================================== Floating Glass Dock -->
@@ -329,7 +1301,7 @@
                     </button>
 
                     <button id="raiseHandBtn" type="button" class="ctrl-btn"
-                        title="Qo'l qo'larish / yechtirish" aria-label="Qo'l qo'larish" aria-pressed="false">
+                        title="Qo'l ko'tarish / yechtirish" aria-label="Qo'l ko'tarish" aria-pressed="false">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
@@ -373,37 +1345,6 @@
                 </div>
             </div>
         </main>
-
-        <!-- ==================================================== O'ng glass sidebar (tablar) -->
-        <aside class="room-side" id="roomSide">
-            <section class="side-card side-card--tabs">
-                <div class="tabs" role="tablist">
-                    <button class="tab-btn tab-btn--active" id="tabChat" data-tab="chat" role="tab"
-                        aria-selected="true">Jonli Chat</button>
-                    <button class="tab-btn" id="tabPeople" data-tab="people" role="tab" aria-selected="false">
-                        Qatnashchilar
-                    </button>
-                </div>
-
-                <div class="tab-panel tab-panel--active" id="panelChat" role="tabpanel">
-                    <div id="chatMessages" class="chat-list" aria-live="polite"></div>
-                    <div id="typingIndicator" class="typing-indicator" hidden></div>
-                    <form id="chatForm" class="chat-form" autocomplete="off">
-                        <input id="chatInput" type="text" maxlength="500" placeholder="Xabar yozing…"
-                            aria-label="Chat xabari">
-                        <button type="submit" class="ctrl-btn ctrl-btn--primary" title="Yuborish">Yuborish</button>
-                    </form>
-                </div>
-
-                <div class="tab-panel" id="panelPeople" role="tabpanel">
-                    <div class="people-header">
-                        <h2>Qatnashchilar</h2>
-                        <span id="peopleCount" class="pill pill--count">1</span>
-                    </div>
-                    <div id="peopleList" class="people-list"></div>
-                </div>
-            </section>
-        </aside>
     </div>
 
     <div class="toast-stack" id="toastStack" aria-live="polite"></div>

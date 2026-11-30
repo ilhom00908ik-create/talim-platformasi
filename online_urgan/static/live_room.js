@@ -128,6 +128,7 @@
         side: $('roomSide'),
         badge: $('liveBadge'),
         badgeText: $('liveBadgeText'),
+        timerValue: $('timerValue'),
         copyBtn: $('copyRoomLink'),
         stageShareBtn: $('stageShareBtn'),
         toasts: $('toastStack'),
