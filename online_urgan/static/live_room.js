@@ -2619,16 +2619,24 @@
         if (ui.fullscreenBtn) {
             ui.fullscreenBtn.addEventListener('click', async () => {
                 try {
+                    // MUHIM: butun ilova (roomApp) fullscreen qilinadi — faqat stage
+                    // bo'lsa dock ko'rinmaydi va "chiqish" tugmasi bosilmay qoladi.
                     if (document.fullscreenElement) await document.exitFullscreen();
-                    else await ui.stage.requestFullscreen();
-                } catch (error) { console.warn('[live-room] fullscreen', error); }
+                    else await ui.app.requestFullscreen();
+                } catch (error) {
+                    console.warn('[live-room] fullscreen', error);
+                    toast('To\'liq ekran qo\'llanilmadi.', 'warn');
+                }
                 setTimeout(() => { renderGrid(); renderStrip(); }, 250);
             });
         }
 
         if (ui.copyBtn) {
             ui.copyBtn.addEventListener('click', async () => {
-                await copyRoomLink();
+                const ok = await copyRoomLink();
+                // Foydalanuvchi har holatda aniq natija ko'rsin
+                toast(ok ? 'Havola nusxalandi!' : 'Havola nusxalanmadi — qo‘lda nusxalang.',
+                    ok ? 'ok' : 'warn');
             });
         }
 
