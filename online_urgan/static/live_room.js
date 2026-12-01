@@ -2537,6 +2537,24 @@
     }
 
     function bindEvents() {
+        // Sidebar tablar (Jonli Chat / Qatnashchilar) almashinuvi
+        document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const tab = btn.dataset.tab;
+                document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
+                    const active = b === btn;
+                    b.classList.toggle('tab-btn--active', active);
+                    b.setAttribute('aria-selected', active ? 'true' : 'false');
+                });
+                const chatPanel = document.getElementById('panelChat');
+                const peoplePanel = document.getElementById('panelPeople');
+                if (chatPanel && peoplePanel) {
+                    chatPanel.classList.toggle('tab-panel--active', tab === 'chat');
+                    peoplePanel.classList.toggle('tab-panel--active', tab === 'people');
+                }
+            });
+        });
+
         // Telefon rejimida toast'ni sahna ichiga ko'chiramiz: chat input,
         // boshqaruv tugmalari va chat paneli hech qachon to'silmaydi.
         // Desktop'da esa toast global (fixed) qoladi.

@@ -12,14 +12,6 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
     <style>
-    </style>
-</head>
-
-<body class="live-room" data-role="{% if is_teacher %}teacher{% else %}student{% endif %}">
-</body>
-
-</html>
-    <style>
         /* ==================================================================
            JONLI DARS XONASI — MUSTAQIL GLASSMORPHISM DIZAYN
            Tashqi CSS (live_room.css) ishlamasa ham to'liq ishlaydi.
@@ -623,6 +615,10 @@
         /* ================================================== 3. O'NG SIDEBAR */
         .room-side { display: flex; min-height: 0; min-width: 0; }
         .room-side[hidden] { display: none; }
+        /* JS "Panel" tugmasi shu klass orqali sidebar'ni yashiradi */
+        .room-side.is-collapsed { display: none; }
+        /* Sidebar yashirilganda sahna butun kenglikni egallaydi */
+        .room-app.side-collapsed .room-body { grid-template-columns: 1fr; }
         .side-card {
             flex: 1;
             min-height: 0;
@@ -890,8 +886,14 @@
             .room-app { padding-bottom: 150px; }
         }
         @media (max-width: 980px) {
-            .room-dock { flex-wrap: wrap; }
-            .dock-group { flex-wrap: wrap; }
+            .room-dock {
+                position: static;             /* fixed emas — oqimda */
+                transform: none;
+                flex-wrap: wrap;              /* tugmalar qatorlarga tushadi */
+                margin: 10px 10px 0;
+                border-radius: 18px;
+            }
+            .dock-group { flex: 1 1 auto; }
         }
         .room-dock .ctrl-btn svg { width: 16px; height: 16px; }
 
@@ -961,17 +963,102 @@
         .live-room a:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
 
         /* ================================================== MOBIL MOSLASHTIRISH */
+        /* ================================================== MOBIL MOSLASHTIRISH */
+        /* Mobil: dock fixed o'rniga oddiy oqimda — hech narsani yopmaydi,
+           sahifa esa kerak bo'lsa scroll qilinadi */
+        @media (max-width: 980px) {
+            .room-app { padding-bottom: 0; }
+            .room-dock {
+                position: static !important;
+                transform: none !important;
+                margin: 12px 12px 16px;
+                width: auto;
+            }
+            .room-body { overflow: visible; }
+            .stage { min-height: 380px; }
+        }
+        /* Kichik telefon: dock tugmalari ikki ustunli tarmoq bo'lib sig'adi */
+        @media (max-width: 640px) {
+            .room-app { padding-bottom: 0; }
+            /* Header dagi "Ustoz:" pilli matni badge bilan ustma-ust tushmasin */
+            .room-header__center .pill--count > span:not(#timerValue) { display: none; }
+            .room-header__center .pill--count svg { display: none; }
+            .timer-pill { padding: 5px 10px; }
+            .timer__label { display: none; }
+            .media-banner, .audio-hint {
+                left: 12px;
+                right: 12px;
+                transform: none;
+                flex-wrap: wrap;
+                top: 76px;
+                z-index: 80;
+            }
+            /* Toast: header ostida aniq balandlikda (banner oqimda, to'qnashmaydi) */
+            .toast-stack {
+                left: 50%;
+                bottom: auto;
+                top: 78px;
+                z-index: 55;
+            }
+            .toast { font-size: 12px; padding: 8px 12px; }
+            /* PiP sahnaning TEPASiga o'tkaziladi — pastdagi tugmalarni yopmaydi */
+            .pip { top: 8px; bottom: auto; right: 8px; width: 120px; height: 76px; }
+            .stage-hint { padding: 90px 14px 24px; }
+            /* Banner fixed o'rnida emas — oqim ichida, sahnani siqmasin */
+            .media-banner, .audio-hint {
+                position: static;
+                transform: none;
+                margin: 10px 12px 0;
+                order: -1;
+            }
+            .pip .tile__placeholder span { width: 40px; height: 40px; font-size: 15px; }
+            .pip .tile__label { font-size: 10px; padding: 3px 7px; }
+            .stage-hint h2 { font-size: 17px; }
+            .stage-hint p { font-size: 12.5px; }
+            .stage-hint { padding: 20px 14px; }
+        }
         @media (max-width: 980px) {
             html, body.live-room { overflow: auto; }
             .room-app { height: auto; min-height: 100dvh; padding-bottom: 110px; }
             .room-body { grid-template-columns: 1fr; padding: 12px; }
-            .stage { min-height: 320px; }
+            .stage { min-height: 340px; }
             .room-side { min-height: 380px; }
             .room-header { margin: 10px 10px 0; padding: 0 12px; gap: 8px; }
             #lessonTitle { max-width: 140px; }
             .room-header .ctrl-btn span { display: none; }   /* ikonka rejimi */
             .room-header .ctrl-btn { padding: 8px 10px; }
-            .pip { width: 150px; height: 92px; }
+            /* PiP — mobilda ko'rinmaydi (ustoz o'zini ko'rishi shart emas,
+               video to'liq sahnada chiqadi) — banner bilan to'qnashmaydi */
+            .pip { display: none; }
+            .pip.is-maximized { display: block; }   /* kattalashtirilsa ko'rsatamiz */
+            /* Kutish holati markazi: PiP bilan ustma-ust tushmasin */
+            .stage-hint { padding: 24px 16px 40px; }
+            .stage-hint__share { max-width: 92%; font-size: 12px; }
+            /* Banner — FIXEd EMAS, oqimga o'tadi (header/taymerni yopmaydi) */
+            .media-banner, .audio-hint {
+                position: static;
+                transform: none;
+                margin: 10px 10px 0;
+                max-width: none;
+                font-size: 12px;
+                flex-wrap: wrap;
+            }
+            /* Toast — oqimda: hech narsani yopmaydi */
+            .toast-stack {
+                position: static;
+                transform: none;
+                margin: 8px 10px 0;
+                max-width: none;
+                z-index: auto;
+            }
+            /* Header markazi mobilda joy olmasin — timer panelga ko'chadi */
+            .room-header__center { display: none; }
+            .room-app { padding-bottom: 12px; }   /* dock oqimda — padding kerak emas */
+        }
+        @media (max-width: 640px) {
+            .stage { min-height: 300px; }
+            .stage-hint p { font-size: 12.5px; }
+            .stage-hint__avatar { width: 56px; height: 56px; font-size: 20px; }
         }
         @media (max-width: 640px) {
             .room-dock { border-radius: 20px; padding: 8px; gap: 6px; }
