@@ -2,7 +2,7 @@
    Interaktiv doska (HTML5 Canvas) — real vaqtda WebSocket orqali sinxron
    ==========================================================================
    Vositalar: qalam, marker, o'chirgich, matn, rang tanlash, qalinlik, tozalash.
-   Barcha chizmalar xona ichidagi barcha qatnashchilarga ko'rinadi.
+   Barcha chizmalar xona ichidagi barcha qatnashchilarga real vaqtda ko'rinadi.
    ========================================================================== */
 (function () {
     'use strict';
@@ -14,14 +14,24 @@
     const boardClear = document.getElementById('boardClear');
     const boardColor = document.getElementById('boardColor');
     const boardThickness = document.getElementById('boardThickness');
+    const boardEmpty = document.getElementById('boardEmpty');
     const boardTools = boardLayer
         ? boardLayer.querySelectorAll('.board-btn[data-tool]')
         : [];
 
-    if (!canvas || !boardBtn || !boardClear) return;
+    if (!canvas || !boardBtn) return;
 
     const ctx = canvas.getContext('2d');
-    const wsSend = window.__liveRoomWsSend;
+
+    function sendWs(payload) {
+        if (typeof window.__liveRoomWsSend === 'function') {
+            try {
+                window.__liveRoomWsSend(payload);
+            } catch (err) {
+                console.warn('[whiteboard] ws send error', err);
+            }
+        }
+    }
 
     let boardOn = false;
     let tool = 'pen';
@@ -35,6 +45,12 @@
     const pendingRemote = new Map();
     const SEND_INTERVAL = 30;
 
+    function updateBoardEmpty() {
+        if (!boardEmpty) return;
+        const hasContent = strokes.length > 0 || drawing;
+        boardEmpty.style.display = hasContent ? 'none' : 'block';
+    }
+
     function norm(x, y) {
         const rect = canvas.getBoundingClientRect();
         return {
@@ -42,15 +58,20 @@
             y: rect.height ? (y - rect.top) / rect.height : 0,
         };
     }
+
     function denorm(p) {
         const rect = canvas.getBoundingClientRect();
         return { x: p.x * rect.width, y: p.y * rect.height };
     }
 
     function resize() {
-        if (stage) {
-            canvas.width = Math.max(1, stage.clientWidth);
-            canvas.height = Math.max(1, stage.clientHeight);
+        if (stage && canvas) {
+            const w = Math.max(1, stage.clientWidth);
+            const h = Math.max(1, stage.clientHeight);
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+            }
         }
         redrawAll();
     }
@@ -58,10 +79,37 @@
     function setStyle(stroke) {
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.lineWidth = Number(stroke.thickness || 4);
-        ctx.strokeStyle = stroke.color || '#22d3ee';
-        ctx.fillStyle = stroke.color || '#22d3ee';
-        ctx.globalCompositeOperation = stroke.tool === 'eraser' ? 'destination-out' : 'source-over';
+        const t = Math.max(1, Number(stroke.thickness || 4));
+
+        if (stroke.tool === 'eraser') {
+            ctx.lineWidth = t * 3.5;
+            ctx.strokeStyle = '#10141d';
+            ctx.fillStyle = '#10141d';
+            ctx.globalCompositeOperation = 'destination-out';
+            ctx.globalAlpha = 1.0;
+        } else if (stroke.tool === 'marker') {
+            ctx.lineWidth = t * 2.5;
+            ctx.strokeStyle = stroke.color || '#22d3ee';
+            ctx.fillStyle = stroke.color || '#22d3ee';
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.globalAlpha = 0.45;
+        } else {
+            // pen
+            ctx.lineWidth = t;
+            ctx.strokeStyle = stroke.color || '#22d3ee';
+            ctx.fillStyle = stroke.color || '#22d3ee';
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.globalAlpha = 1.0;
+        }
+    }
+
+    function drawDot(p, stroke) {
+        setStyle(stroke);
+        const a = denorm(p);
+        const r = Math.max(1, Number(stroke.thickness || 4) / 2);
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, r, 0, Math.PI * 2);
+        ctx.fill();
     }
 
     function drawSegment(p0, p1, stroke) {
@@ -82,17 +130,25 @@
             Math.max(14, Number(stroke.thickness || 4) * 4) +
             'px Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
         ctx.textBaseline = 'middle';
-        ctx.fillText(stroke.text, b.x, b.y);
+        ctx.globalAlpha = 1.0;
         ctx.globalCompositeOperation = 'source-over';
+        ctx.fillText(stroke.text, b.x, b.y);
     }
 
     function redrawAll() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         for (const s of strokes) {
             const pts = s.points || [];
-            for (let i = 1; i < pts.length; i++) drawSegment(pts[i - 1], pts[i], s);
+            if (pts.length === 1 && s.tool !== 'text') {
+                drawDot(pts[0], s);
+            } else {
+                for (let i = 1; i < pts.length; i++) {
+                    drawSegment(pts[i - 1], pts[i], s);
+                }
+            }
             if (s.tool === 'text' && pts.length) drawText(s);
         }
+        updateBoardEmpty();
     }
 
     function createStroke(id, p) {
@@ -105,21 +161,21 @@
             text: tool === 'text' ? null : undefined,
         };
     }
+
     function addLocalStroke(stroke) {
         strokes.push(stroke);
-        if (wsSend) {
-            wsSend({
-                type: 'whiteboard-draw',
-                stroke: {
-                    id: stroke.id,
-                    tool: stroke.tool,
-                    color: stroke.color,
-                    thickness: stroke.thickness,
-                    points: stroke.points,
-                    text: stroke.text,
-                },
-            });
-        }
+        updateBoardEmpty();
+        sendWs({
+            type: 'whiteboard-draw',
+            stroke: {
+                id: stroke.id,
+                tool: stroke.tool,
+                color: stroke.color,
+                thickness: stroke.thickness,
+                points: stroke.points,
+                text: stroke.text,
+            },
+        });
     }
 
     function startStroke(x, y) {
@@ -128,17 +184,19 @@
         lastPoint = p;
         buffer = [p];
         lastSend = performance.now();
-        const stroke =
-            createStroke('wb-' + Date.now() + '-' + Math.random().toString(36).slice(2), p);
+        const stroke = createStroke('wb-' + Date.now() + '-' + Math.random().toString(36).slice(2), p);
         strokes.push(stroke);
         window.__wbCurrentStroke = stroke;
+        updateBoardEmpty();
+
         if (tool === 'text') {
             const text = prompt('Matn kiriting:');
-            if (text == null) {
+            if (text == null || !text.trim()) {
                 drawing = false;
                 window.__wbCurrentStroke = null;
                 strokes.pop();
-                return;
+                updateBoardEmpty();
+                return null;
             }
             stroke.text = text;
             stroke.points = [p];
@@ -146,6 +204,8 @@
             addLocalStroke(stroke);
             drawing = false;
             window.__wbCurrentStroke = null;
+        } else {
+            drawDot(p, stroke);
         }
         return stroke;
     }
@@ -158,9 +218,10 @@
         buffer.push(p);
         drawSegment(lastPoint, p, cur);
         lastPoint = p;
-        if (performance.now() - lastSend >= SEND_INTERVAL && wsSend) {
+
+        if (performance.now() - lastSend >= SEND_INTERVAL) {
             const chunk = buffer.splice(0);
-            wsSend({
+            sendWs({
                 type: 'whiteboard-draw',
                 stroke: {
                     id: cur.id,
@@ -179,8 +240,8 @@
         if (!drawing) return;
         drawing = false;
         const cur = window.__wbCurrentStroke;
-        if (buffer.length && wsSend) {
-            wsSend({
+        if (cur && buffer.length) {
+            sendWs({
                 type: 'whiteboard-draw',
                 stroke: {
                     id: cur.id,
@@ -194,6 +255,7 @@
             buffer = [];
         }
         window.__wbCurrentStroke = null;
+        updateBoardEmpty();
     }
 
     function clearBoard() {
@@ -203,16 +265,21 @@
         drawing = false;
         buffer = [];
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        if (wsSend) wsSend({ type: 'whiteboard-clear' });
+        updateBoardEmpty();
+        sendWs({ type: 'whiteboard-clear' });
     }
 
     window.__liveRoomOnWhiteboardDraw = function (msg) {
-        if (!msg || !msg.stroke) return;
-        const s = msg.stroke;
+        if (!msg) return;
         if (msg.type === 'whiteboard-clear') {
-            clearBoard();
+            strokes.length = 0;
+            pendingRemote.clear();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            updateBoardEmpty();
             return;
         }
+        if (!msg.stroke) return;
+        const s = msg.stroke;
         const id = s.id;
         let existing = pendingRemote.get(id);
         if (!existing) {
@@ -230,24 +297,41 @@
         existing.points.push(...(s.points || []));
         const pts = existing.points;
         const start = Math.max(1, pts.length - (s.points || []).length);
-        for (let i = start; i < pts.length; i++) drawSegment(pts[i - 1], pts[i], existing);
-        if (s.text && s.tool === 'text' && pts.length) drawText(existing);
+        for (let i = start; i < pts.length; i++) {
+            drawSegment(pts[i - 1], pts[i], existing);
+        }
+        if (s.text && s.tool === 'text' && pts.length) {
+            drawText(existing);
+        }
         if (s.end) pendingRemote.delete(id);
+        updateBoardEmpty();
     };
 
     function setBoard(enable) {
         boardOn = enable;
-        boardLayer.hidden = !enable;
-        document.querySelector('.stage').classList.toggle('board-mode', enable);
+        if (boardLayer) {
+            boardLayer.hidden = !enable;
+            boardLayer.style.display = enable ? 'flex' : 'none';
+        }
+        const stageEl = document.querySelector('.stage') || stage;
+        if (stageEl) {
+            stageEl.classList.toggle('board-mode', enable);
+        }
         if (enable) {
             boardBtn.classList.add('board-btn--active');
+            boardBtn.classList.add('ctrl-btn--on');
+            boardBtn.setAttribute('aria-pressed', 'true');
             resize();
         } else {
             boardBtn.classList.remove('board-btn--active');
+            boardBtn.classList.remove('ctrl-btn--on');
+            boardBtn.setAttribute('aria-pressed', 'false');
         }
+        updateBoardEmpty();
         setTimeout(function () {
+            resize();
             window.dispatchEvent(new Event('resize'));
-        }, 220);
+        }, 120);
     }
 
     boardBtn.addEventListener('click', function () {
@@ -274,7 +358,9 @@
             thickness = e.target.value;
         });
     }
-    boardClear.addEventListener('click', clearBoard);
+    if (boardClear) {
+        boardClear.addEventListener('click', clearBoard);
+    }
 
     canvas.addEventListener(
         'pointerdown',
@@ -296,7 +382,11 @@
     canvas.addEventListener('pointerup', endStroke);
     canvas.addEventListener('pointercancel', endStroke);
     canvas.addEventListener('pointerleave', endStroke);
+
     window.addEventListener('resize', resize);
+    window.__toggleWhiteboard = setBoard;
+
+    // Initial setup
+    updateBoardEmpty();
     resize();
 })();
-

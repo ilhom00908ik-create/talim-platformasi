@@ -115,8 +115,9 @@ def _env_flag(name, default):
 #   • env `COOKIE_SECURE=True/False` bilan MAJBURAN bekitish mumkin.
 _used_https = (
     os.getenv('HTTPS_ONLY', '').lower() in {'1', 'true', 'yes', 'on'}
-    or str(os.getenv('RAILWAY_PUBLIC_DOMAIN', '')).startswith('https')
-    or os.getenv('SECURE_PROXY_SSL_HEADER', '') != '' and not DEBUG
+    or bool(os.getenv('RAILWAY_PUBLIC_DOMAIN'))
+    or bool(os.getenv('RAILWAY_ENVIRONMENT'))
+    or (bool(os.getenv('CSRF_TRUSTED_ORIGINS')) and 'https://' in str(os.getenv('CSRF_TRUSTED_ORIGINS')))
 )
 if _env_flag('COOKIE_SECURE_SET', False):
     SESSION_COOKIE_SECURE = _env_flag('COOKIE_SECURE', _used_https)
@@ -285,20 +286,12 @@ STATIC_ROOT.mkdir(parents=True, exist_ok=True)
 # `online_urgan/static/` mavjud bo'lsa — qo'shiladi (live_room.css / live_room.js shu yerda).
 STATICFILES_DIRS = [BASE_DIR / 'static'] if (BASE_DIR / 'static').is_dir() else []
 
-# WhiteNoise: fayllarni gzip/brotli bilan siqib, APPEND_SLASH/404 sahifalarini ham
-# xizmat qiladi. Bu ikki kalit bo'lmasa `/static/...` so'rovlari WhiteNoise'ga
-# yetib bormaydi va admin sahifasi CSS'siz (oq/buzilgan) ko'rinadi.
-#
-# MUHIM (tuzatilgan xato): `WHITENOISE_USE_FINDERS = True` bo'lsa WhiteNoise
-# faylni STATIC_ROOT (`staticfiles/`, u yerda `.gz` nusxa bor) o'rniga
-# STATICFILES_DIRS (`static/`, siqilmagan) dan oladi — natijada siqish
-# ishlamaydi va `live_room.js` 106 KB bo'lib yuboriladi. Shuning uchun
-# finder faqat DEBUG rejimida (collectstatic qilinmaganda) yoqiladi.
-WHITENOISE_USE_FINDERS = DEBUG     # prod'da STATIC_ROOT (.gz nusxalar) ishlatiladi
-WHITENOISE_AUTOREFRESH = DEBUG     # dev'da har fayl statik bo'ladi; prod'da sentinel fayl ishlaydi
-# MUHIM (tuzatilgan xato): avval 30 kun edi — CSS/JS o'zgarganda ham brauzer
-# eski nusxani ko'rsatardi. 10 daqiqa + `?v=` query versiyasi — yangilanish
-# darhol yetib boradi, lekin oddiy navigatsiyada kesh ishlaydi.
+# WhiteNoise: fayllarni gzip/brotli bilan siqib xizmat qiladi.
+# USE_FINDERS = True: collectstatic to'liq bajarilmagan bo'lsa ham admin CSS/JS
+# va boshqa ilova statik fayllari 404 bermasdan topiladi.
+WHITENOISE_USE_FINDERS = True
+WHITENOISE_AUTOREFRESH = True
+# 10 daqiqa kesh + ?v= query versiyasi
 WHITENOISE_MAX_AGE = 0 if DEBUG else 60 * 10
 # Siqilgan faylni tanlash uchun brauzerning `Accept-Encoding` sarlavhasi
 # tekshiriladi; `Vary: Accept-Encoding` kesh uchun muhim (WhiteNoise o'zi qo'yadi).
@@ -349,10 +342,7 @@ LOGOUT_REDIRECT_URL = '/'
 
 SESSION_COOKIE_NAME = 'online_urgan_session'
 CSRF_COOKIE_NAME = 'online_urgan_csrftoken'
-SESSION_COOKIE_AGE = 60 * 60 * 12  # 12 hours
-# MUHIM (yuklama): `SESSION_SAVE_EVERY_REQUEST = True` har bir so'rovda sessiya
-# jadvaliga UPDATE yuboradi (SQLite'da yozish qulfi) — sahifalar sekinlashadi.
-# Sessiya faqat haqiqatan o'zgarganda yoziladi.
+SESSION_COOKIE_AGE = 60 * 60 * 24 * 14  # 14 kun (sessiya bevaqt uzilib qolmasligi uchun)
 SESSION_SAVE_EVERY_REQUEST = False
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'

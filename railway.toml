@@ -1,3 +1,6 @@
+[build]
+buildCommand = "cd online_urgan && python manage.py collectstatic --noinput"
+
 [deploy]
 # `--access-log -` OLIB TASHLANDI: u har bir HTTP so'rovni konsolga yozadi
 # (minglab satr, Railway log limiti va CPU/IO sarfi). Faqat xato darajasidagi
@@ -5,4 +8,4 @@
 # startCommand: har deploy'da avval migratsiya + collectstatic ishlaydi.
 # `collectstatic` bo'lmasa WhiteNoise "No directory at: .../staticfiles/"
 # ogohlantirishini berib, statik fayllar (admin CSS/JS) ochilmay qoladi.
-startCommand = "cd online_urgan && python manage.py migrate --noinput && python manage.py collectstatic --noinput --clear && daphne -b 0.0.0.0 -p $PORT core.asgi:application"
+startCommand = "cd online_urgan && python manage.py migrate --noinput && python manage.py collectstatic --noinput && daphne -b 0.0.0.0 -p $PORT core.asgi:application"

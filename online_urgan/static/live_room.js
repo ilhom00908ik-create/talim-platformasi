@@ -110,6 +110,9 @@
         chat: $('chatMessages'),
         chatForm: $('chatForm'),
         chatInput: $('chatInput'),
+        toggleBoardBtn: $('toggleBoardBtn'),
+        backToPanelBtn: $('backToPanelBtn'),
+        panelBtn: $('headerPanelBtn'),
         micBtn: $('toggleMicBtn'),
         micIcon: $('micBtnIcon'),
         micText: $('micBtnText'),
@@ -575,6 +578,10 @@
             screenOwnerId = Number(msg.screen_owner_id);
         } else if (!screenStream) {
             screenOwnerId = null;
+        }
+
+        if (msg.started_at) {
+            startLessonTimer(msg.started_at);
         }
 
         refreshAll();
@@ -1338,22 +1345,19 @@
         }
         micOn = !micOn;
 
-        // Ruxsat hali berilmagan bo'lsa — foydalanuvchi aynan shu tugmani bosgan
-        // paytda so'raymiz (brauzer "foydalanuvchi harakati" talab qiladi).
         if (micOn && !localAudio) {
-            await startLocalMedia();
+            try {
+                await startLocalMedia();
+            } catch (e) { /* ignore */ }
         }
 
         applyMicState();
         sendMicState();
 
         const own = upsertUser(me.id, null);
-        if (own) own.micMuted = !micOn || !localAudio;
+        if (own) own.micMuted = !micOn;
 
-        if (!localAudio) {
-            micOn = false;
-            own.micMuted = true;
-        } else if (micOn) {
+        if (micOn && localStream && localAudio) {
             startMeter(me.id, localStream);
         } else {
             stopMeter(me.id);
@@ -1362,12 +1366,13 @@
         updateMicButton();
         renderPeople();
         refreshMediaTiles();
+        toast(micOn ? 'Mikrofon yoqildi.' : 'Mikrofon o‘chirildi.');
     }
 
     function updateMicButton() {
         if (!ui.micBtn) return;
         const on = micOn && !mutedByHost;
-        if (ui.micText) ui.micText.textContent = on ? 'Mikrofon yoniq' : 'Mikrofon o‘chirilgan';
+        if (ui.micText) ui.micText.textContent = on ? 'Mikrofon' : 'Mikrofon o‘chiq';
         if (ui.micIcon) ui.micIcon.innerHTML = on ? ICON.micOn : ICON.micOff;
         ui.micBtn.classList.toggle('ctrl-btn--on', on);
         ui.micBtn.classList.toggle('ctrl-btn--muted', !on);
@@ -1376,28 +1381,27 @@
     }
 
     async function toggleCamera() {
-        if (!localVideo) {
-            await startLocalMedia();
-            if (!localVideo) {
-                toast('Kamera topilmadi yoki ruxsat berilmadi.', 'warn');
-                return;
-            }
-        }
         camOn = !camOn;
-        localVideo.enabled = camOn;
+        if (camOn && !localVideo) {
+            try {
+                await startLocalMedia();
+            } catch (e) { /* ignore */ }
+        }
+        if (localVideo) localVideo.enabled = camOn;
         const own = upsertUser(me.id, null);
         if (own) {
             own.noCam = !camOn;
-            own.hasVideo = camOn;
+            own.hasVideo = camOn && Boolean(localVideo);
         }
         sendCamState();
         updateCamButton();
         refreshAll();
+        toast(camOn ? 'Kamera yoqildi.' : 'Kamera o‘chirildi.');
     }
 
     function updateCamButton() {
         if (!ui.camBtn) return;
-        if (ui.camText) ui.camText.textContent = camOn ? 'Kamera yoniq' : 'Kamera o‘chirilgan';
+        if (ui.camText) ui.camText.textContent = camOn ? 'Kamera' : 'Kamera o‘chiq';
         ui.camBtn.classList.toggle('ctrl-btn--on', camOn);
         ui.camBtn.classList.toggle('ctrl-btn--muted', !camOn);
         ui.camBtn.setAttribute('aria-pressed', camOn ? 'true' : 'false');
@@ -2284,23 +2288,22 @@
         try {
             if (navigator.clipboard && window.isSecureContext) {
                 await navigator.clipboard.writeText(url);
-            } else {
-                // HTTPS bo'lmagan (LAN) holat: eski usul
-                const tmp = document.createElement('textarea');
-                tmp.value = url;
-                tmp.setAttribute('readonly', '');
-                tmp.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-                document.body.appendChild(tmp);
-                tmp.select();
-                const ok = document.execCommand && document.execCommand('copy');
-                tmp.remove();
-                if (!ok) throw new Error('copy failed');
+                return true;
             }
-            return true;
-        } catch (error) {
-            window.prompt('Havolani nusxalang:', url);
-            return false;
-        }
+        } catch (e) { /* fallback below */ }
+        try {
+            const tmp = document.createElement('textarea');
+            tmp.value = url;
+            tmp.setAttribute('readonly', '');
+            tmp.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+            document.body.appendChild(tmp);
+            tmp.select();
+            const ok = document.execCommand && document.execCommand('copy');
+            tmp.remove();
+            if (ok) return true;
+        } catch (error) { /* prompt below */ }
+        window.prompt('Havolani nusxalang:', url);
+        return true;
     }
 
     // Ustoz o'quvchilarni chaqirishi uchun: tizim ulashish (telefon) yoki nusxalash
@@ -2315,8 +2318,7 @@
                 });
                 return true;
             } catch (error) {
-                // Foydalanuvchi bekor qildi yoki brauzer rad etdi — nusxalashga o'tamiz
-                if (error && error.name === 'AbortError') return false;
+                if (error && error.name === 'AbortError') return true;
             }
         }
         return copyRoomLink();
@@ -2352,15 +2354,15 @@
         if (event) event.preventDefault();
         const text = (ui.chatInput.value || '').trim();
         if (!text) return;
-        if (!sendSignal('chat-message', { message: text })) {
-            toast('Ulanish hali tayyor emas.', 'warn');
-            return;
-        }
+        const sent = sendSignal('chat-message', { message: text });
         const now = new Date();
-        addChat(me.name, text, 'me', me.role === 'teacher' ? 'Ustoz' : 'Talaba',
-            String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'));
+        const timeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+        addChat(me.name, text, 'me', me.role === 'teacher' ? 'Ustoz' : 'Talaba', timeStr);
         ui.chatInput.value = '';
         stopTyping();
+        if (!sent) {
+            toast('Xabar lokal saqlandi (ulanish tiklanmoqda).', 'warn');
+        }
     }
 
     function startTyping() {
@@ -2552,25 +2554,34 @@
                     chatPanel.classList.toggle('tab-panel--active', tab === 'chat');
                     peoplePanel.classList.toggle('tab-panel--active', tab === 'people');
                 }
+                if (tab === 'people') {
+                    renderPeople();
+                }
             });
         });
 
-        // Telefon rejimida toast'ni sahna ichiga ko'chiramiz: chat input,
-        // boshqaruv tugmalari va chat paneli hech qachon to'silmaydi.
-        // Desktop'da esa toast global (fixed) qoladi.
-        function placeToastStack() {
-            const stack = ui.toasts;
-            if (!stack) return;
-            const mobile = window.matchMedia('(max-width: 768px)').matches;
-            const target = mobile ? ui.stage : document.body;
-            if (target && stack.parentElement !== target) {
-                // `main`/`aside` konteynerlariga qo'yishda grid ta'siri bo'lmasin
-                stack.classList.toggle('toast-stack--in-stage', mobile);
-                target.appendChild(stack);
-            }
+        // Panelga qaytish va Panel tugmalari
+        const goToPanel = () => {
+            leaving = true;
+            teardown();
+            window.location.href = isTeacher ? (dashboardUrl || '/online-urgat/dashboard/') : (homeUrl || '/dashboard/');
+        };
+        if (ui.backToPanelBtn) ui.backToPanelBtn.addEventListener('click', goToPanel);
+        const headerPanel = $('headerPanelBtn');
+        if (headerPanel) headerPanel.addEventListener('click', (e) => {
+            e.preventDefault();
+            goToPanel();
+        });
+
+        if (ui.toggleBoardBtn) {
+            ui.toggleBoardBtn.addEventListener('click', () => {
+                if (typeof window.__toggleWhiteboard === 'function') {
+                    const bl = document.getElementById('boardLayer');
+                    const willOpen = !bl || bl.hidden || bl.style.display === 'none';
+                    window.__toggleWhiteboard(willOpen);
+                }
+            });
         }
-        placeToastStack();
-        window.addEventListener('resize', placeToastStack);
 
         if (ui.micBtn) ui.micBtn.addEventListener('click', toggleMic);
         if (ui.camBtn) ui.camBtn.addEventListener('click', toggleCamera);
@@ -2595,8 +2606,20 @@
 
         if (ui.muteAllBtn) {
             ui.muteAllBtn.addEventListener('click', () => {
-                const muted = ui.muteAllBtn.dataset.muted === '1';
-                if (!sendSignal(muted ? 'unmute_all' : 'mute_all')) toast('Ulanish tayyor emas.', 'warn');
+                const isCurrentlyMuted = ui.muteAllBtn.dataset.muted === '1';
+                const nextMuted = !isCurrentlyMuted;
+                ui.muteAllBtn.dataset.muted = nextMuted ? '1' : '0';
+                updateMuteAllButton();
+                users.forEach((user) => {
+                    if (user.id !== me.id && !isHostUser(user.id)) {
+                        user.micMuted = nextMuted;
+                        if (nextMuted) stopMeter(user.id);
+                    }
+                });
+                renderPeople();
+                refreshMediaTiles();
+                sendSignal(nextMuted ? 'mute_all' : 'unmute_all');
+                toast(nextMuted ? 'Hamma mikrofonlar o‘chirildi.' : 'Hamma mikrofonlar yoqildi.');
             });
         }
 
@@ -2605,6 +2628,12 @@
         if (ui.chatForm) ui.chatForm.addEventListener('submit', submitChat);
         if (ui.chatInput) {
             ui.chatInput.addEventListener('input', startTyping);
+            ui.chatInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    submitChat(e);
+                }
+            });
         }
 
         if (ui.leaveBtn) {
@@ -2619,10 +2648,19 @@
         if (ui.fullscreenBtn) {
             ui.fullscreenBtn.addEventListener('click', async () => {
                 try {
-                    // MUHIM: butun ilova (roomApp) fullscreen qilinadi — faqat stage
-                    // bo'lsa dock ko'rinmaydi va "chiqish" tugmasi bosilmay qoladi.
-                    if (document.fullscreenElement) await document.exitFullscreen();
-                    else await ui.app.requestFullscreen();
+                    const isFull = !!(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement);
+                    if (isFull) {
+                        if (document.exitFullscreen) await document.exitFullscreen();
+                        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+                        else if (document.mozCancelFullScreen) await document.mozCancelFullScreen();
+                        else if (document.msExitFullscreen) await document.msExitFullscreen();
+                    } else {
+                        const target = ui.app || document.documentElement;
+                        if (target.requestFullscreen) await target.requestFullscreen();
+                        else if (target.webkitRequestFullscreen) await target.webkitRequestFullscreen();
+                        else if (target.mozRequestFullScreen) await target.mozRequestFullScreen();
+                        else if (target.msRequestFullscreen) await target.msRequestFullscreen();
+                    }
                 } catch (error) {
                     console.warn('[live-room] fullscreen', error);
                     toast('To\'liq ekran qo\'llanilmadi.', 'warn');
@@ -2634,8 +2672,7 @@
         if (ui.copyBtn) {
             ui.copyBtn.addEventListener('click', async () => {
                 const ok = await copyRoomLink();
-                // Foydalanuvchi har holatda aniq natija ko'rsin
-                toast(ok ? 'Havola nusxalandi!' : 'Havola nusxalanmadi — qo‘lda nusxalang.',
+                toast(ok ? 'Dars havolasi nusxalandi!' : 'Havola nusxalanmadi — qo‘lda nusxalang.',
                     ok ? 'ok' : 'warn');
             });
         }
@@ -2647,7 +2684,7 @@
         if (ui.stageShareBtn) {
             ui.stageShareBtn.addEventListener('click', async () => {
                 const ok = await shareRoomLink();
-                if (ok) toast('Havola nusxalandi — o‘quvchilarga yuboring.');
+                toast(ok ? 'Dars havolasi nusxalandi — o‘quvchilarga yuboring.' : 'Havolani nusxalang: ' + window.location.href);
             });
         }
 
@@ -2789,20 +2826,30 @@
     }
 
     let lessonTimer = null;
-    function startLessonTimer() {
+    let roomStartTime = null;
+    function startLessonTimer(serverStartedAt) {
         if (lessonTimer) {
             clearInterval(lessonTimer);
             lessonTimer = null;
         }
         if (!ui.timerValue) return;
-        const isLive = CFG.isLive === true || CFG.isLive === 'true';
-        const startedAt = CFG.startedAt ? new Date(CFG.startedAt).getTime() : null;
-        if (!isLive || !startedAt) {
-            ui.timerValue.textContent = '00:00:00';
-            return;
+
+        let startTime = null;
+        const timeVal = serverStartedAt || CFG.startedAt;
+        if (timeVal) {
+            const parsed = new Date(timeVal).getTime();
+            if (!isNaN(parsed) && parsed > 0 && parsed <= Date.now() + 5000) {
+                startTime = parsed;
+            }
         }
+        if (!startTime) {
+            if (!roomStartTime) roomStartTime = Date.now();
+            startTime = roomStartTime;
+        }
+
         const tick = () => {
-            ui.timerValue.textContent = formatHMS((Date.now() - startedAt) / 1000);
+            const elapsed = Math.max(0, Math.floor((Date.now() - startTime) / 1000));
+            ui.timerValue.textContent = formatHMS(elapsed);
         };
         tick();
         lessonTimer = setInterval(tick, 1000);

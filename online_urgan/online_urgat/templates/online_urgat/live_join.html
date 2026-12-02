@@ -520,12 +520,24 @@
         /* ------------------------------------------------ doska (whiteboard) */
         .stage__board {
             position: absolute; inset: 0;
-            z-index: 3;
+            z-index: 25;
             display: flex;
             flex-direction: column;
             background: #10141d;
         }
-        .stage__board[hidden] { display: none; }
+        .stage__board[hidden] { display: none !important; }
+        .stage.board-mode .stage__board {
+            display: flex !important;
+            z-index: 25 !important;
+        }
+        .stage.board-mode .stage-hint,
+        .stage.board-mode .stage__dock,
+        .stage.board-mode .stage__screen {
+            display: none !important;
+        }
+        .stage.board-mode .pip {
+            z-index: 30 !important;
+        }
         #whiteboard { flex: 1; width: 100%; height: 100%; cursor: crosshair; touch-action: none; display: block; }
         .board-toolbar {
             display: flex;
@@ -925,17 +937,17 @@
         .remote-audio-layer { position: absolute; width: 0; height: 0; overflow: hidden; }
 
         .toast-stack {
-            position: fixed;
-            left: calc((100% - 372px) / 2);   /* sahna markazi — PiP bilan to'qnashmasin */
-            bottom: 110px;
-            transform: translateX(-50%);
-            z-index: 60;                      /* PiP (7) dan past, dock (50) ga tegmasin */
+            position: fixed !important;
+            top: 24px !important;
+            left: 50% !important;
+            transform: translateX(-50%) !important;
+            z-index: 9999 !important;
             display: flex;
             flex-direction: column;
             align-items: center;
             gap: 8px;
             pointer-events: none;
-            max-width: min(90vw, 480px);
+            max-width: min(92vw, 480px);
         }
         .toast {
             padding: 10px 18px;
@@ -993,14 +1005,8 @@
                 top: 76px;
                 z-index: 80;
             }
-            /* Toast: header ostida aniq balandlikda (banner oqimda, to'qnashmaydi) */
-            .toast-stack {
-                left: 50%;
-                bottom: auto;
-                top: 78px;
-                z-index: 55;
-            }
-            .toast { font-size: 12px; padding: 8px 12px; }
+            /* Toast: ekranning yuqori qismida markazda */
+            .toast { font-size: 12.5px; padding: 9px 14px; }
             /* PiP sahnaning TEPASiga o'tkaziladi — pastdagi tugmalarni yopmaydi */
             .pip { top: 8px; bottom: auto; right: 8px; width: 120px; height: 76px; }
             .stage-hint { padding: 90px 14px 24px; }
@@ -1042,14 +1048,6 @@
                 max-width: none;
                 font-size: 12px;
                 flex-wrap: wrap;
-            }
-            /* Toast — oqimda: hech narsani yopmaydi */
-            .toast-stack {
-                position: static;
-                transform: none;
-                margin: 8px 10px 0;
-                max-width: none;
-                z-index: auto;
             }
             /* Header markazi mobilda joy olmasin — timer panelga ko'chadi */
             .room-header__center { display: none; }
@@ -1104,7 +1102,8 @@
             <header class="room-header">
                 <div class="room-header__left">
                     <button id="backToPanelBtn" type="button" class="ctrl-btn ctrl-btn--ghost"
-                        title="Panelga qaytish" aria-label="Panelga qaytish">
+                        title="Panelga qaytish" aria-label="Panelga qaytish"
+                        onclick="window.location.href='{% if is_teacher %}/online-urgat/dashboard/{% else %}/dashboard/{% endif %}';">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M15 18l-6-6 6-6" />
@@ -1154,14 +1153,25 @@
                         </svg>
                         <span>Havola</span>
                     </button>
+                    <a id="headerPanelBtn" href="{% if is_teacher %}/online-urgat/dashboard/{% else %}/dashboard/{% endif %}" class="ctrl-btn ctrl-btn--ghost"
+                        title="Boshqaruv paneliga o'tish" aria-label="Boshqaruv paneli">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="7" height="7"></rect>
+                            <rect x="14" y="3" width="7" height="7"></rect>
+                            <rect x="14" y="14" width="7" height="7"></rect>
+                            <rect x="3" y="14" width="7" height="7"></rect>
+                        </svg>
+                        <span>Panel</span>
+                    </a>
                     <button id="togglePeopleBtn" type="button" class="ctrl-btn ctrl-btn--ghost ctrl-btn--on"
-                        title="Qatnashchilar panelini yopish/ochish" aria-controls="roomSide" aria-expanded="true">
+                        title="Chat va qatnashchilar panelini yopish/ochish" aria-controls="roomSide" aria-expanded="true">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
                             <circle cx="9" cy="7" r="4"></circle>
                         </svg>
-                        <span>Panel</span>
+                        <span>Yon panel</span>
                     </button>
                 </div>
             </header>
@@ -1437,8 +1447,8 @@
     <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
     <script id="liveRoomConfig" type="application/json">{{ live_room_config|safe }}</script>
-    <script src="{% static 'live_room.js' %}?v=22"></script>
-    <script src="{% static 'live_room_board.js' %}?v=22"></script>
+    <script src="{% static 'live_room.js' %}?v=25"></script>
+    <script src="{% static 'live_room_board.js' %}?v=25"></script>
 </body>
 
 </html>

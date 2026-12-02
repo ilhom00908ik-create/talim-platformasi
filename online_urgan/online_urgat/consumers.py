@@ -431,6 +431,8 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             'participants': await self.participants_list(state),
             'chat_history': (state.get('chat') or [])[-MAX_CHAT_ITEMS:],
             'max_participants': MAX_PARTICIPANTS,
+            'started_at': self.lesson.started_at.isoformat() if getattr(self.lesson, 'started_at', None) else None,
+            'is_live': bool(getattr(self.lesson, 'is_live', False)),
         })
 
     async def send_room_snapshot(self):

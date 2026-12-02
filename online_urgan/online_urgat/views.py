@@ -790,8 +790,8 @@ def build_live_room_config(request, lesson):
         'teacherId': lesson.teacher_id,
         'teacherName': lesson.teacher.get_full_name() or lesson.teacher.username,
         'teacherPhoto': teacher_photo,
-        'isLive': bool(lesson.is_live),
-        'startedAt': lesson.started_at.isoformat() if lesson.started_at else None,
+        'isLive': bool(lesson.is_live or is_teacher),
+        'startedAt': (lesson.started_at or timezone.now()).isoformat() if (lesson.is_live or is_teacher) else (lesson.started_at.isoformat() if lesson.started_at else None),
         'isTeacher': is_teacher,
         'canControlMic': is_teacher,
         'canShareScreen': True,
@@ -840,6 +840,9 @@ def join_live_lesson(request, lesson_id):
         lesson.is_live = True
         lesson.started_at = lesson.started_at or timezone.now()
         lesson.save(update_fields=['is_live', 'started_at'])
+    elif lesson.is_live and not lesson.started_at:
+        lesson.started_at = timezone.now()
+        lesson.save(update_fields=['started_at'])
 
     if not is_teacher and not lesson.is_live:
         messages.info(request, 'Dars hali boshlanmagan. O‘qituvchi darsni boshlagach, darsxona ochiladi.')

@@ -24,6 +24,7 @@ from django.contrib import admin
 from django.http import FileResponse, Http404, HttpResponse
 from django.urls import include, path, re_path
 from django.views.decorators.clickjacking import xframe_options_sameorigin
+from django.views.static import serve as static_serve
 
 # Shu chegaradan kichik media fayl (PDF/rasm) xotirada o'qilib, oddiy
 # `HttpResponse` bilan qaytariladi — ASGI'da `FileResponse` sync iterator
@@ -159,6 +160,8 @@ urlpatterns += [
     # Brauzer har sahifada `/favicon.ico` so'raydi — 404 log shovqini va
     # qo'shimcha so'rovlar bo'lmasin.
     path('favicon.ico', _favicon, name='favicon'),
+    # WhiteNoise bilan bir qatorda admin CSS/JS va statik fayllar uchun kafolatlangan zaxira
+    re_path(r'^static/(?P<path>.*)$', static_serve, {'document_root': settings.STATIC_ROOT}),
 ]
 
 # DEBUG rejimida statika ham Django orqali beriladi (WhiteNoise bilan birga).
