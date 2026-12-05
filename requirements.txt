@@ -8,3 +8,5 @@ requests
 gunicorn
 psycopg2-binary
 whitenoise
+dj-database-url
+channels_redis

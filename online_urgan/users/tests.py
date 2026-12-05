@@ -15,6 +15,14 @@ class HomePageTests(TestCase):
         self.assertEqual(stats['today_students'], 0)
         self.assertEqual(stats['total_students'], 0)
 
+    def test_home_page_survives_db_table_missing(self):
+        from unittest.mock import patch
+        from django.db.utils import OperationalError
+        with patch('accounts.views.TestAttempt.objects.filter', side_effect=OperationalError('no such table: online_urgat_testattempt')):
+            with patch('accounts.views._visible_tests_queryset', side_effect=OperationalError('no such table: online_urgat_test')):
+                response = self.client.get('/')
+                self.assertEqual(response.status_code, 200)
+
 
 class DashboardTests(TestCase):
     def test_dashboard_requires_login(self):

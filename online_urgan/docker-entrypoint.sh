@@ -19,7 +19,7 @@ python manage.py collectstatic --noinput
 
 echo ">>> Serverni ishga tushirish..."
 if [ "${DEBUG:-False}" = "True" ]; then
-    python manage.py runserver 0.0.0.0:8000
+    python manage.py runserver 0.0.0.0:${PORT:-8000}
 else
-    exec daphne core.asgi:application --bind 0.0.0.0 --port 8000
+    exec daphne core.asgi:application --bind 0.0.0.0 --port ${PORT:-8000}
 fi

@@ -407,13 +407,32 @@
             position: absolute; inset: 0;
             display: none;
             background: #05070c;
-            z-index: 2;
+            z-index: 10;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
         }
-        .stage.screen-mode .stage__screen { display: block; }
-        .stage.screen-mode .stage__dock { display: none; }
+        .stage.screen-mode .stage__screen {
+            display: flex !important;
+            z-index: 10 !important;
+        }
+        .stage.screen-mode .stage__dock,
+        .stage.screen-mode .stage-hint,
+        .stage.screen-mode .stage__board {
+            display: none !important;
+        }
+        .stage-hint[hidden],
+        .stage__screen[hidden],
+        .stage__board[hidden],
+        .stage-chip[hidden] {
+            display: none !important;
+        }
         .stage__screen video {
             width: 100%; height: 100%;
+            max-width: 100%; max-height: 100%;
             object-fit: contain;
+            background: #05070c;
+            display: block;
         }
         .stage__screen-empty {
             position: absolute; inset: 0;
@@ -422,13 +441,17 @@
             justify-content: center;
             color: #94a3b8;
             font-size: 14px;
+            z-index: 11;
+        }
+        .stage__screen-empty[hidden] {
+            display: none !important;
         }
 
         /* sahna ustki indikatorlari */
         .stage__topbar {
             position: absolute;
             left: 12px; top: 12px;
-            z-index: 5;
+            z-index: 15;
             display: flex;
             gap: 8px;
             pointer-events: none;
@@ -615,6 +638,9 @@
         }
         .pip__ring.is-speaking { border-color: rgba(74, 222, 128, 0.8); box-shadow: inset 0 0 14px rgba(74, 222, 128, 0.25); }
         .pip__meter { position: absolute; left: 10px; right: 10px; bottom: 4px; z-index: 4; height: 3px; }
+        .stage.screen-mode .pip {
+            z-index: 20 !important;
+        }
         .pip.is-maximized {
             width: 100%; height: 100%;
             border-radius: 0;

@@ -10,7 +10,7 @@ from django.contrib import messages
 from django.contrib.auth.models import User
 from django.core.mail import send_mail
 from django.db.models import Avg, Count, Sum
-from django.db.utils import OperationalError, ProgrammingError
+from django.db.utils import DatabaseError, OperationalError, ProgrammingError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -143,37 +143,40 @@ def _user_profile(user, phone_or_email=None, device_secret_key=None):
     return profile
 
 
+DEFAULT_PLATFORM_STATS = {
+    'today_students': 0,
+    'today_attempts': 0,
+    'today_avg': 0,
+    'result_growth': 0,
+    'activity_rate': 0,
+    'overall_avg': 0,
+    'total_students': 0,
+}
+
+
 def _get_user_stats(user):
-    if not user.is_authenticated:
-        return {
-            'total_attempts': 0,
-            'best_score': 0,
-            'average_percentage': 0,
-            'best_subject': '-',
-        }
-
-    # Bo'sh baza / migratsiya qilinmagan holatda ham 500 bermasin.
-    try:
-        user_attempts = TestAttempt.objects.filter(student=user)
-        user_attempts.count()
-    except (OperationalError, ProgrammingError):
-        logger.warning("Foydalanuvchi statistikasi olinamadi (DB jadvali mavjud emas?)", exc_info=True)
-        return {
-            'total_attempts': 0,
-            'best_score': 0,
-            'average_percentage': 0,
-            'best_subject': '-',
-        }
-
-    user_attempts = TestAttempt.objects.filter(student=user)
-    stats = {
-        'total_attempts': user_attempts.count(),
+    default_stats = {
+        'total_attempts': 0,
         'best_score': 0,
         'average_percentage': 0,
         'best_subject': '-',
     }
+    if not user.is_authenticated:
+        return default_stats
 
-    if user_attempts.exists():
+    # Bo'sh baza / migratsiya qilinmagan holatda ham 500 bermasin.
+    try:
+        user_attempts = TestAttempt.objects.filter(student=user)
+        if not user_attempts.exists():
+            return default_stats
+
+        stats = {
+            'total_attempts': user_attempts.count(),
+            'best_score': 0,
+            'average_percentage': 0,
+            'best_subject': '-',
+        }
+
         best_attempt = user_attempts.order_by('-score', '-percentage').first()
         stats['best_score'] = best_attempt.score if best_attempt else 0
         stats['average_percentage'] = round(
@@ -190,10 +193,10 @@ def _get_user_stats(user):
         if best_subject:
             stats['best_subject'] = best_subject['test__subject']
 
-    return stats
-
-
-
+        return stats
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
+        logger.warning("Foydalanuvchi statistikasi olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+        return default_stats
 
 
 def _compute_platform_stats():
@@ -202,42 +205,47 @@ def _compute_platform_stats():
     Barcha foizlar TestAttempt yozuvlaridan hisoblanadi — statik raqamlar yo'q.
     Qatnashuv nisbati (activity_rate) bugun test topshirgan o'quvchilarni umumiy
     faol o'quvchilar soniga bo'lish orqali olinadi.
+    DB jadvallari mavjud bo'lmasa yoki xato yuz bersa xavfsiz nollarni qaytaradi.
     """
-    today = timezone.localdate()
-    yesterday = today - timedelta(days=1)
+    try:
+        today = timezone.localdate()
+        yesterday = today - timedelta(days=1)
 
-    today_attempts = TestAttempt.objects.filter(submitted_at__date=today)
-    today_students = today_attempts.values('student_id').distinct().count()
+        today_attempts = TestAttempt.objects.filter(submitted_at__date=today)
+        today_students = today_attempts.values('student_id').distinct().count()
 
-    today_avg = today_attempts.aggregate(avg=Avg('percentage'))['avg'] or 0
-    yesterday_avg = (
-        TestAttempt.objects.filter(submitted_at__date=yesterday).aggregate(avg=Avg('percentage'))['avg'] or 0
-    )
-    # Foiz o'sishi: bugungi o'rtacha natija kechagidan necha foizga o'zgargani
-    if yesterday_avg:
-        result_growth = round((float(today_avg) - float(yesterday_avg)) / float(yesterday_avg) * 100)
-    else:
-        result_growth = round(float(today_avg))
+        today_avg = today_attempts.aggregate(avg=Avg('percentage'))['avg'] or 0
+        yesterday_avg = (
+            TestAttempt.objects.filter(submitted_at__date=yesterday).aggregate(avg=Avg('percentage'))['avg'] or 0
+        )
+        # Foiz o'sishi: bugungi o'rtacha natija kechagidan necha foizga o'zgargani
+        if yesterday_avg:
+            result_growth = round((float(today_avg) - float(yesterday_avg)) / float(yesterday_avg) * 100)
+        else:
+            result_growth = round(float(today_avg))
 
-    total_students = (
-        TestAttempt.objects.values('student_id').distinct().count()
-        or User.objects.filter(is_staff=False).count()
-    )
-    activity_rate = round(today_students / total_students * 100) if total_students else 0
+        total_students = (
+            TestAttempt.objects.values('student_id').distinct().count()
+            or User.objects.filter(is_staff=False).count()
+        )
+        activity_rate = round(today_students / total_students * 100) if total_students else 0
 
-    overall_avg = TestAttempt.objects.aggregate(avg=Avg('percentage'))['avg']  # noqa: E501
-    if overall_avg is None:
-        overall_avg = today_avg
+        overall_avg = TestAttempt.objects.aggregate(avg=Avg('percentage'))['avg']  # noqa: E501
+        if overall_avg is None:
+            overall_avg = today_avg
 
-    return {
-        'today_students': today_students,
-        'today_attempts': today_attempts.count(),
-        'today_avg': round(float(today_avg), 1),
-        'result_growth': result_growth,
-        'activity_rate': min(100, max(0, activity_rate)),
-        'overall_avg': round(float(overall_avg or 0), 1),
-        'total_students': total_students,
-    }
+        return {
+            'today_students': today_students,
+            'today_attempts': today_attempts.count(),
+            'today_avg': round(float(today_avg), 1),
+            'result_growth': result_growth,
+            'activity_rate': min(100, max(0, activity_rate)),
+            'overall_avg': round(float(overall_avg or 0), 1),
+            'total_students': total_students,
+        }
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
+        logger.warning("Platform statistikasi hisoblanmadi (DB xatosi yoki jadval mavjud emas)", exc_info=True)
+        return DEFAULT_PLATFORM_STATS.copy()
 
 
 def _get_platform_stats():
@@ -247,17 +255,9 @@ def _get_platform_stats():
     """
     try:
         return _compute_platform_stats()
-    except (OperationalError, ProgrammingError):
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
         logger.warning("Platform statistikasi olinamadi (DB jadvali mavjud emas?)", exc_info=True)
-        return {
-            'today_students': 0,
-            'today_attempts': 0,
-            'today_avg': 0,
-            'result_growth': 0,
-            'activity_rate': 0,
-            'overall_avg': 0,
-            'total_students': 0,
-        }
+        return DEFAULT_PLATFORM_STATS.copy()
 
 
 def _visible_tests_queryset():
@@ -274,8 +274,6 @@ def _visible_tests_queryset():
     bo'lsa — yashiriladi, arizasi umuman yo'q bo'lsa — ko'rinadi.
     """
     from django.db.models import Count, Q
-
-    from django.db.models import Q
 
     return (
         Test.objects
@@ -310,9 +308,17 @@ def _visible_live_lessons(user=None):
 
 
 def home_view(request):
-    tests = _visible_tests_queryset()
+    try:
+        tests = list(_visible_tests_queryset())
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
+        logger.warning("Bosh sahifa testlari olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+        tests = []
 
-    live_lessons = _visible_live_lessons(request.user)
+    try:
+        live_lessons = list(_visible_live_lessons(request.user))
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
+        logger.warning("Jonli darslar olinamadi (DB jadvali mavjud emas?)", exc_info=True)
+        live_lessons = []
 
     attempts = []
     stats = _get_user_stats(request.user)
@@ -324,7 +330,7 @@ def home_view(request):
                 .select_related('test')
                 .order_by('-submitted_at')[:5]
             )
-        except (OperationalError, ProgrammingError):
+        except (OperationalError, ProgrammingError, DatabaseError, Exception):
             logger.warning("Oxirgi urinishlar olinamadi (DB jadvali mavjud emas?)", exc_info=True)
             attempts = []
 
@@ -333,16 +339,16 @@ def home_view(request):
     # Umumiy hisoblagichlar ham bazada jadval yo'q bo'lsa 500 bermasligi uchun himoyalangan.
     try:
         stats.update({
-            'total_tests': tests.count(),
-            'total_live_lessons': live_lessons.count(),
+            'total_tests': len(tests),
+            'total_live_lessons': len(live_lessons),
             'total_courses': Course.objects.filter(teacher__teacherapplication__is_approved=True).count(),
             'total_teachers': TeacherApplication.objects.filter(is_approved=True).count(),
         })
-    except (OperationalError, ProgrammingError):
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
         logger.warning("Umumiy statistika olinamadi (DB jadvallari mavjud emas?)", exc_info=True)
         stats.update({
-            'total_tests': 0,
-            'total_live_lessons': 0,
+            'total_tests': len(tests) if isinstance(tests, list) else 0,
+            'total_live_lessons': len(live_lessons) if isinstance(live_lessons, list) else 0,
             'total_courses': 0,
             'total_teachers': 0,
         })
@@ -656,8 +662,17 @@ def dashboard_view(request):
 
     # O'quvchi kabinetida ham yaratilgan testlar va faol jonli darslar
     # ko'rinadi — aks holda ular faqat bosh sahifada topilardi.
-    available_tests = _visible_tests_queryset()[:9]
-    live_lessons = _visible_live_lessons(request.user)[:6]
+    try:
+        available_tests = list(_visible_tests_queryset()[:9])
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
+        logger.warning("Dashboard mavjud testlar olinamadi", exc_info=True)
+        available_tests = []
+
+    try:
+        live_lessons = list(_visible_live_lessons(request.user)[:6])
+    except (OperationalError, ProgrammingError, DatabaseError, Exception):
+        logger.warning("Dashboard jonli darslar olinamadi", exc_info=True)
+        live_lessons = []
 
     return render(request, 'accounts/dashboard.html', {
         'attempts': attempts,

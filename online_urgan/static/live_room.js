@@ -1908,7 +1908,10 @@
             ui.grid.innerHTML = '';
             ui.grid.classList.remove('is-single', 'is-lone');
             ui.grid.style.setProperty('--cols', '1');
-            if (ui.hint) ui.hint.hidden = true;
+            if (ui.hint) {
+                ui.hint.hidden = true;
+                ui.hint.style.setProperty('display', 'none', 'important');
+            }
             ui.stage.classList.add('screen-mode');
             return;
         }
@@ -1930,6 +1933,7 @@
         // Kutish ekrani faqat qatnashchilar hali ko'rinmasa chiqadi.
         // Ustoz uchun matn boshqacha: u hali hech kim yo'qligini bilsin.
         if (ui.hint) {
+            ui.hint.style.removeProperty('display');
             ui.hint.hidden = screenOwnerId !== null || list.length > 0;
             const solo = isTeacher && list.length === 0 && screenOwnerId === null;
             ui.hint.classList.toggle('is-teacher-solo', solo);
@@ -2094,13 +2098,27 @@
                 ui.screenVideo.srcObject = null;
             }
             if (ui.screenEmpty) ui.screenEmpty.hidden = true;
-            if (ui.hint) ui.hint.hidden = users.size > 0;
+            if (ui.screenLayer) {
+                ui.screenLayer.hidden = true;
+                ui.screenLayer.setAttribute('aria-hidden', 'true');
+            }
+            if (ui.hint) {
+                ui.hint.style.removeProperty('display');
+            }
             if (ui.shareText) ui.shareText.textContent = 'Ekranni uzatish';
             if (ui.shareBtn) ui.shareBtn.classList.remove('ctrl-btn--muted');
+            renderGrid();
             return;
         }
 
-        if (ui.hint) ui.hint.hidden = true;
+        if (ui.screenLayer) {
+            ui.screenLayer.hidden = false;
+            ui.screenLayer.setAttribute('aria-hidden', 'false');
+        }
+        if (ui.hint) {
+            ui.hint.hidden = true;
+            ui.hint.style.setProperty('display', 'none', 'important');
+        }
 
         let stream = null;
         if (screenOwnerId === me.id && screenStream) {
