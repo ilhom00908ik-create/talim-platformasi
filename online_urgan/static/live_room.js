@@ -665,7 +665,7 @@
             remoteScreenTrack: null,
             screenStreamId: null,
             screenTrackId: null,
-            senders: { audio: null, video: null, screen: null },
+            senders: { audio: null, video: null, screen: null, screenAudio: null },
             reconnectTimer: 0,
             closed: false,
         };
@@ -894,6 +894,7 @@
 
         if (screenStream && screenOwnerId === me.id) {
             const screenTrack = screenStream.getVideoTracks()[0];
+            const screenAudio = screenStream.getAudioTracks()[0] || null;
             if (screenTrack && screenTrack.readyState === 'live') {
                 const current = entry.senders.screen;
                 if (current && current.track && current.track !== screenTrack) {
@@ -910,6 +911,23 @@
                     }
                 }
                 if (entry.senders.screen) tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
+            }
+            if (screenAudio && screenAudio.readyState === 'live') {
+                const currentAudio = entry.senders.screenAudio;
+                if (currentAudio && currentAudio.track && currentAudio.track !== screenAudio) {
+                    try { currentAudio.replaceTrack(screenAudio); } catch (e) {}
+                } else if (!currentAudio || !pc.getSenders().includes(currentAudio)) {
+                    try {
+                        const transceiver = pc.addTransceiver(screenAudio, {
+                            direction: 'sendonly',
+                            streams: [screenStream],
+                        });
+                        entry.senders.screenAudio = transceiver.sender;
+                    } catch (e) {
+                        try { entry.senders.screenAudio = pc.addTrack(screenAudio, screenStream); } catch (err) {}
+                    }
+                }
+                if (entry.senders.screenAudio) tuneAudioSender(entry.senders.screenAudio);
             }
         }
     }
@@ -1896,20 +1914,13 @@
             if (video.srcObject !== stream) {
                 video.srcObject = stream;
             }
-            const reveal = () => {
-                if (video.videoWidth > 0 && !user.noCam) {
-                    video.classList.remove('is-hidden');
-                    placeholder.hidden = true;
-                    placeholder.style.display = 'none';
-                    tile.classList.add('has-video');
-                }
-            };
-            video.onloadedmetadata = reveal;
-            video.onplaying = reveal;
-            video.play().then(() => {
-                if (video.videoWidth > 0) reveal();
-            }).catch(() => {});
-            if (video.videoWidth > 0 && video.readyState >= 2) reveal();
+            video.classList.remove('is-hidden');
+            placeholder.hidden = true;
+            placeholder.style.display = 'none';
+            tile.classList.add('has-video');
+            if (video.paused) {
+                video.play().catch(() => {});
+            }
         } else {
             video.classList.add('is-hidden');
             placeholder.hidden = false;
@@ -2049,7 +2060,8 @@
 
         ui.stage.classList.remove('screen-mode');
 
-        const list = sortedUsers().filter((user) => !isHostUser(user.id));
+        // Barcha qatnashchilar (ustoz va o'quvchilar) ekran uzatilmagan paytda GRID da ko'rinadi!
+        const list = sortedUsers();
         ui.grid.classList.toggle('is-single', Boolean(maximizedId));
         ui.grid.classList.toggle('is-lone', list.length === 1);
         ui.grid.style.setProperty('--cols', String(computeColumns(list.length)));
@@ -2075,8 +2087,13 @@
         });
 
         if (ui.hint) {
-            ui.hint.style.removeProperty('display');
-            ui.hint.hidden = screenOwnerId !== null || list.length > 0;
+            const hideHint = (screenOwnerId !== null) || (list.length > 0);
+            ui.hint.hidden = hideHint;
+            if (hideHint) {
+                ui.hint.style.setProperty('display', 'none', 'important');
+            } else {
+                ui.hint.style.removeProperty('display');
+            }
             const solo = isTeacher && list.length === 0 && screenOwnerId === null;
             ui.hint.classList.toggle('is-teacher-solo', solo);
             if (ui.stageShareBtn) ui.stageShareBtn.hidden = !solo;
@@ -2135,11 +2152,20 @@
     function renderPip() {
         if (!ui.pip) return;
 
+        // Agar ekran uzatilmayotgan bo'lsa, ustoz allaqachon grid kartasida ko'rinadi.
+        // PiP faqat ekran uzatilayotganda burchakda chiqadi!
+        if (screenOwnerId === null) {
+            ui.pip.hidden = true;
+            if (ui.stage) ui.stage.classList.remove('pip-open');
+            if (ui.pipVideo && ui.pipVideo.srcObject) ui.pipVideo.srcObject = null;
+            return;
+        }
+
         const own = users.get(me.id);
         const host = isTeacher ? own : (teacherId != null ? users.get(teacherId) : null);
         const show = Boolean(host);
         ui.pip.hidden = !show;
-        if (ui.stage) ui.stage.classList.toggle('pip-open', show && screenOwnerId === null);
+        if (ui.stage) ui.stage.classList.toggle('pip-open', show);
 
         if (!show) {
             if (ui.pipVideo && ui.pipVideo.srcObject) ui.pipVideo.srcObject = null;
@@ -2165,28 +2191,21 @@
                 if (ui.pipVideo.srcObject !== stream) {
                     ui.pipVideo.srcObject = stream;
                 }
-                const reveal = () => {
-                    if (ui.pipVideo.videoWidth > 0 && !host.noCam) {
-                        ui.pipVideo.classList.remove('is-hidden');
-                        if (ui.pipPlaceholder) {
-                            ui.pipPlaceholder.hidden = true;
-                            ui.pipPlaceholder.style.display = 'none';
-                        }
-                        if (ui.pip) ui.pip.classList.add('has-video');
-                    }
-                };
-                ui.pipVideo.onloadedmetadata = reveal;
-                ui.pipVideo.onplaying = reveal;
+                ui.pipVideo.classList.remove('is-hidden');
+                if (ui.pipPlaceholder) {
+                    ui.pipPlaceholder.hidden = true;
+                    ui.pipPlaceholder.style.display = 'none';
+                }
+                if (ui.pip) ui.pip.classList.add('has-video');
                 ui.pipVideo.muted = true;
-                ui.pipVideo.play().then(() => {
-                    if (ui.pipVideo.videoWidth > 0) reveal();
-                }).catch(() => {});
-                if (ui.pipVideo.videoWidth > 0 && ui.pipVideo.readyState >= 2) reveal();
+                if (ui.pipVideo.paused) {
+                    ui.pipVideo.play().catch(() => {});
+                }
             } else {
                 ui.pipVideo.classList.add('is-hidden');
                 if (ui.pipPlaceholder) {
-                    ui.pipPlaceholder.hidden = false;
-                    ui.pipPlaceholder.style.removeProperty('display');
+                    ui.pipPlaceholder.hidden = hasPhoto;
+                    if (!hasPhoto) ui.pipPlaceholder.style.removeProperty('display');
                 }
                 if (ui.pip) ui.pip.classList.remove('has-video');
             }
@@ -2286,6 +2305,11 @@
                 if (ui.screenVideo.srcObject !== stream) {
                     ui.screenVideo.srcObject = stream;
                 }
+                const isMyScreen = (screenOwnerId === me.id);
+                ui.screenVideo.muted = isMyScreen;
+                if (!isMyScreen) {
+                    ui.screenVideo.volume = 1.0;
+                }
                 if (ui.screenVideo.paused) {
                     ui.screenVideo.play().catch(() => {});
                 }
@@ -2321,14 +2345,26 @@
                     width: { ideal: 1280 },
                     height: { ideal: 720 },
                 },
-                audio: false,
+                audio: true,
             });
         } catch (error) {
-            toast('Ekran uzatish bekor qilindi.', 'warn');
-            return;
+            try {
+                display = await navigator.mediaDevices.getDisplayMedia({
+                    video: {
+                        frameRate: { ideal: QUALITY.screenFrameRate, max: QUALITY.screenFrameRate + 5 },
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                    },
+                    audio: false,
+                });
+            } catch (fallbackError) {
+                toast('Ekran uzatish bekor qilindi.', 'warn');
+                return;
+            }
         }
 
         const track = display.getVideoTracks()[0];
+        const screenAudioTrack = display.getAudioTracks()[0] || null;
         if (!track) return;
 
         screenStream = display;
@@ -2345,6 +2381,26 @@
                 }
             } else {
                 addLocalTracks(entry);
+            }
+
+            if (screenAudioTrack) {
+                if (entry.senders.screenAudio) {
+                    try {
+                        entry.senders.screenAudio.replaceTrack(screenAudioTrack);
+                        tuneAudioSender(entry.senders.screenAudio);
+                    } catch (e) {}
+                } else {
+                    try {
+                        const transceiver = entry.pc.addTransceiver(screenAudioTrack, {
+                            direction: 'sendonly',
+                            streams: [display],
+                        });
+                        entry.senders.screenAudio = transceiver.sender;
+                        tuneAudioSender(entry.senders.screenAudio);
+                    } catch (e) {
+                        try { entry.senders.screenAudio = entry.pc.addTrack(screenAudioTrack, display); } catch (err) {}
+                    }
+                }
             }
         });
 
@@ -2368,6 +2424,11 @@
             if (entry.senders.screen) {
                 try {
                     entry.senders.screen.replaceTrack(null);
+                } catch (error) { /* noop */ }
+            }
+            if (entry.senders.screenAudio) {
+                try {
+                    entry.senders.screenAudio.replaceTrack(null);
                 } catch (error) { /* noop */ }
             }
         });

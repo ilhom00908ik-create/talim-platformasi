@@ -1061,93 +1061,166 @@
         .live-room a:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
 
         /* ================================================== MOBIL MOSLASHTIRISH */
-        /* ================================================== MOBIL MOSLASHTIRISH */
-        /* Mobil: dock fixed o'rniga oddiy oqimda — hech narsani yopmaydi,
-           sahifa esa kerak bo'lsa scroll qilinadi */
-        @media (max-width: 980px) {
-            .room-app { padding-bottom: 0; }
+        @media (max-width: 768px) {
+            html, body.live-room {
+                height: 100%;
+                overflow: hidden;
+            }
+            .room-app {
+                height: 100dvh !important;
+                display: flex !important;
+                flex-direction: column !important;
+                padding-bottom: 0 !important;
+                overflow: hidden !important;
+            }
+            .room-main {
+                flex: 1;
+                min-height: 0;
+                display: flex;
+                flex-direction: column;
+                overflow: hidden;
+            }
+            .room-header {
+                height: 48px !important;
+                margin: 6px 8px 0 !important;
+                padding: 0 10px !important;
+                gap: 6px !important;
+                flex-shrink: 0 !important;
+                border-radius: 14px !important;
+            }
+            #lessonTitle {
+                max-width: 130px !important;
+                font-size: 13px !important;
+            }
+            .room-header__center {
+                display: none !important;
+            }
+            .room-header .ctrl-btn span {
+                display: none !important;
+            }
+            .room-header .ctrl-btn {
+                padding: 6px 8px !important;
+            }
+            .room-body {
+                flex: 1 !important;
+                min-height: 0 !important;
+                display: flex !important;
+                flex-direction: column !important;
+                padding: 6px 8px !important;
+                gap: 6px !important;
+                overflow: hidden !important;
+                grid-template-columns: 1fr !important;
+            }
+            .stage {
+                flex: 1 !important;
+                min-height: 0 !important;
+                height: 100% !important;
+                border-radius: 14px !important;
+                position: relative !important;
+                overflow: hidden !important;
+            }
+            .room-side {
+                display: none !important;
+            }
+            .room-side.is-open {
+                display: flex !important;
+                position: fixed !important;
+                inset: 56px 8px 60px !important;
+                z-index: 60 !important;
+            }
+
+            /* Boshqaruv paneli (DOCK) - sahnani to'sib qo'ymasligi uchun sahnaning tagida o'z qatorida */
             .room-dock {
-                position: static !important;
+                position: relative !important;
+                left: auto !important;
+                bottom: auto !important;
                 transform: none !important;
-                margin: 12px 12px 16px;
-                width: auto;
+                margin: 4px 8px 8px !important;
+                width: calc(100% - 16px) !important;
+                max-width: 100% !important;
+                padding: 6px 8px !important;
+                border-radius: 16px !important;
+                flex-shrink: 0 !important;
+                z-index: 25 !important;
+                background: rgba(12, 16, 26, 0.92) !important;
+                backdrop-filter: blur(14px) !important;
+                -webkit-backdrop-filter: blur(14px) !important;
+                box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.6) !important;
+                display: flex !important;
+                flex-wrap: nowrap !important;
+                overflow-x: auto !important;
+                overflow-y: hidden !important;
+                scrollbar-width: none !important;
+                -webkit-overflow-scrolling: touch !important;
+                gap: 5px !important;
+                align-items: center !important;
+                justify-content: flex-start !important;
             }
-            .room-body { overflow: visible; }
-            .stage { min-height: 380px; }
-        }
-        /* Kichik telefon: dock tugmalari ikki ustunli tarmoq bo'lib sig'adi */
-        @media (max-width: 640px) {
-            .room-app { padding-bottom: 0; }
-            /* Header dagi "Ustoz:" pilli matni badge bilan ustma-ust tushmasin */
-            .room-header__center .pill--count > span:not(#timerValue) { display: none; }
-            .room-header__center .pill--count svg { display: none; }
-            .timer-pill { padding: 5px 10px; }
-            .timer__label { display: none; }
+            .room-dock::-webkit-scrollbar {
+                display: none !important;
+            }
+            .dock-group {
+                display: flex !important;
+                flex-wrap: nowrap !important;
+                flex-shrink: 0 !important;
+                gap: 4px !important;
+                padding: 0 !important;
+                background: transparent !important;
+                border: none !important;
+            }
+            .room-dock .ctrl-btn {
+                padding: 7px 10px !important;
+                font-size: 11.5px !important;
+                gap: 4px !important;
+                flex-shrink: 0 !important;
+                border-radius: 10px !important;
+                white-space: nowrap !important;
+            }
+            .room-dock .ctrl-btn svg {
+                width: 16px !important;
+                height: 16px !important;
+            }
+            .room-dock .ctrl-btn__level {
+                display: none !important;
+            }
+            #muteAllText {
+                max-width: 90px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            /* PiP oynasi - mobil ekranida ixcham burchakda */
+            .pip {
+                top: 8px !important;
+                bottom: auto !important;
+                right: 8px !important;
+                width: 110px !important;
+                height: 70px !important;
+                z-index: 20 !important;
+            }
+            .pip .tile__placeholder span { width: 34px !important; height: 34px !important; font-size: 13px !important; }
+            .pip .tile__label { font-size: 9.5px !important; padding: 2px 6px !important; }
+
+            /* Banner va hintlar sahnani ezib qo'ymasin */
             .media-banner, .audio-hint {
-                left: 12px;
-                right: 12px;
-                transform: none;
-                flex-wrap: wrap;
-                top: 76px;
-                z-index: 80;
+                position: fixed !important;
+                left: 10px !important;
+                right: 10px !important;
+                top: 56px !important;
+                transform: none !important;
+                max-width: none !important;
+                font-size: 12px !important;
+                padding: 8px 12px !important;
+                flex-wrap: wrap !important;
+                z-index: 80 !important;
             }
-            /* Toast: ekranning yuqori qismida markazda */
-            .toast { font-size: 12.5px; padding: 9px 14px; }
-            /* PiP sahnaning TEPASiga o'tkaziladi — pastdagi tugmalarni yopmaydi */
-            .pip { top: 8px; bottom: auto; right: 8px; width: 120px; height: 76px; }
-            .stage-hint { padding: 90px 14px 24px; }
-            /* Banner fixed o'rnida emas — oqim ichida, sahnani siqmasin */
-            .media-banner, .audio-hint {
-                position: static;
-                transform: none;
-                margin: 10px 12px 0;
-                order: -1;
+            .stage-hint {
+                padding: 18px 14px !important;
             }
-            .pip .tile__placeholder span { width: 40px; height: 40px; font-size: 15px; }
-            .pip .tile__label { font-size: 10px; padding: 3px 7px; }
-            .stage-hint h2 { font-size: 17px; }
-            .stage-hint p { font-size: 12.5px; }
-            .stage-hint { padding: 20px 14px; }
-        }
-        @media (max-width: 980px) {
-            html, body.live-room { overflow: auto; }
-            .room-app { height: auto; min-height: 100dvh; padding-bottom: 110px; }
-            .room-body { grid-template-columns: 1fr; padding: 12px; }
-            .stage { min-height: 340px; }
-            .room-side { min-height: 380px; }
-            .room-header { margin: 10px 10px 0; padding: 0 12px; gap: 8px; }
-            #lessonTitle { max-width: 140px; }
-            .room-header .ctrl-btn span { display: none; }   /* ikonka rejimi */
-            .room-header .ctrl-btn { padding: 8px 10px; }
-            /* PiP — mobilda ko'rinmaydi (ustoz o'zini ko'rishi shart emas,
-               video to'liq sahnada chiqadi) — banner bilan to'qnashmaydi */
-            .pip { display: none; }
-            .pip.is-maximized { display: block; }   /* kattalashtirilsa ko'rsatamiz */
-            /* Kutish holati markazi: PiP bilan ustma-ust tushmasin */
-            .stage-hint { padding: 24px 16px 40px; }
-            .stage-hint__share { max-width: 92%; font-size: 12px; }
-            /* Banner — FIXEd EMAS, oqimga o'tadi (header/taymerni yopmaydi) */
-            .media-banner, .audio-hint {
-                position: static;
-                transform: none;
-                margin: 10px 10px 0;
-                max-width: none;
-                font-size: 12px;
-                flex-wrap: wrap;
-            }
-            /* Header markazi mobilda joy olmasin — timer panelga ko'chadi */
-            .room-header__center { display: none; }
-            .room-app { padding-bottom: 12px; }   /* dock oqimda — padding kerak emas */
-        }
-        @media (max-width: 640px) {
-            .stage { min-height: 300px; }
-            .stage-hint p { font-size: 12.5px; }
-            .stage-hint__avatar { width: 56px; height: 56px; font-size: 20px; }
-        }
-        @media (max-width: 640px) {
-            .room-dock { border-radius: 20px; padding: 8px; gap: 6px; }
-            .dock-group { border: none; background: transparent; padding: 0; }
-            .room-dock .ctrl-btn span { font-size: 11px; }
+            .stage-hint h2 { font-size: 16px !important; }
+            .stage-hint p { font-size: 12px !important; line-height: 1.5 !important; }
+            .stage-hint__avatar { width: 52px !important; height: 52px !important; font-size: 18px !important; }
         }
     </style>
 </head>
@@ -1533,8 +1606,8 @@
     <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
     <script id="liveRoomConfig" type="application/json">{{ live_room_config|safe }}</script>
-    <script src="{% static 'live_room.js' %}?v=26"></script>
-    <script src="{% static 'live_room_board.js' %}?v=26"></script>
+    <script src="{% static 'live_room.js' %}?v=27"></script>
+    <script src="{% static 'live_room_board.js' %}?v=27"></script>
 </body>
 
 </html>
