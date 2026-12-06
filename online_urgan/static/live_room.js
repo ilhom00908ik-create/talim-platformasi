@@ -660,88 +660,91 @@
             polite: me.id > id,
             makingOffer: false,
             ignoreOffer: false,
+            pendingNegotiation: false,
             remoteStream: new MediaStream(),
             remoteScreenTrack: null,
+            screenStreamId: null,
+            screenTrackId: null,
             senders: { audio: null, video: null, screen: null },
-            hasOfferStarted: false,
             reconnectTimer: 0,
             closed: false,
         };
         peers.set(id, entry);
 
-        // Oldingi muvaffaqiyatli ICE candidate'lar — qayta ulanishda
-        // (recover/ICE restart) qayta yig'ilishi shart emas (kamroq trafik).
         pc.onicecandidate = (event) => {
             if (!event.candidate) return;
             sendSignal('webrtc-candidate', { target_user_id: id, candidate: event.candidate.toJSON() });
         };
 
         pc.onnegotiationneeded = () => {
-            if (!entry.hasOfferStarted) return;
             negotiate(entry).catch((error) => console.warn('[live-room] negotiate', error));
+        };
+
+        pc.onsignalingstatechange = () => {
+            if (pc.signalingState === 'stable' && entry.pendingNegotiation) {
+                entry.pendingNegotiation = false;
+                negotiate(entry).catch((error) => console.warn('[live-room] negotiate', error));
+            }
         };
 
         pc.ontrack = (event) => {
             const track = event.track;
-            const screenTrack = track.kind === 'video' && isScreenLabel(track.label);
+            const streams = event.streams || [];
+            const streamId = streams[0] ? streams[0].id : '';
 
-            if (screenTrack) {
-                // Ekran uzatish egasi `screen-share-start` signali orqali aniqlanadi.
-                // Track label'iga tayanmaymiz: Firefox va Chrome'da ekran track'i
-                // label'siz yoki "video0" nomi bilan kelishi mumkin — aks holda
-                // boshqa hamma uchun katta sahna qora qoladi. Bundan tashqari,
-                // ekran track'i PEER'ning 2-video track'i sifatida ham kelishi
-                // mumkin (label yo'q) — uni pastdagi shoxada aniqlaymiz.
-                const owner = screenOwnerId !== null ? screenOwnerId : id;
-                if (screenOwnerId === null && (isTeacherTrackOwner(id) || users.has(id))) {
-                    screenOwnerId = id;
-                }
-                if (owner === id) attachRemoteScreen(entry, track);
-            } else if (!entry.remoteStream.getTracks().some((item) => item.id === track.id)) {
-                // BR Muhim: ekran egasi allaqachon ulashgan bo'lsa, shu peer'dan
-                // kelgan BIRINCHI video track (kamera) stream'ga, undan keyingi
-                // video track esa ekran sifatida qabul qilinadi. Bu label'siz
-                // ekran track'ini ham to'g'ri joylashtiradi.
-                const alreadyHasVideo = entry.remoteStream.getVideoTracks().length > 0;
-                const isExtraVideo = track.kind === 'video' && alreadyHasVideo;
-                if (isExtraVideo) {
-                    // Ikkinchi video — ekran uzatish. Track'ni TO'XTATMAYMIZ: u
-                    // transceiver'ning receiver'i, `stop()` uni butun ulanishdan
-                    // olib tashlaydi va hech qanday video kelmay qoladi.
-                    if (screenOwnerId === id) {
-                        entry.remoteStream.addTrack(track); // PiP kamera uchun zaxira
-                        attachRemoteScreen(entry, track);
+            // Ekran trekini aniqlash:
+            let isScreen = false;
+            if (track.kind === 'video') {
+                if (isScreenLabel(track.label)) {
+                    isScreen = true;
+                } else if (screenOwnerId === id) {
+                    if (entry.screenStreamId && streamId === entry.screenStreamId) {
+                        isScreen = true;
+                    } else if (entry.screenTrackId && track.id === entry.screenTrackId) {
+                        isScreen = true;
+                    } else if (entry.remoteStream.getVideoTracks().length > 0) {
+                        isScreen = true;
+                    } else {
+                        const user = users.get(id);
+                        if (user && user.noCam) {
+                            isScreen = true;
+                        } else if (streams[0] && !streams[0].getAudioTracks().length && entry.remoteStream.getAudioTracks().length > 0) {
+                            isScreen = true;
+                        }
                     }
-                    refreshAll();
-                    return;
                 }
+            }
 
+            if (isScreen) {
+                entry.remoteScreenTrack = track;
+                attachRemoteScreen(entry, track);
+                refreshAll();
+                return;
+            }
+
+            if (!entry.remoteStream.getTracks().some((item) => item.id === track.id)) {
                 entry.remoteStream.addTrack(track);
-                if (track.kind === 'video') {
-                    track.onunmute = () => { markHasVideo(id); refreshMediaTiles(); };
-                    track.onended = () => {
-                        entry.remoteStream.removeTrack(track);
-                        markHasVideo(id);
-                        refreshMediaTiles();
-                    };
+            }
+
+            if (track.kind === 'video') {
+                track.onunmute = () => { markHasVideo(id); refreshMediaTiles(); };
+                track.onended = () => {
+                    entry.remoteStream.removeTrack(track);
                     markHasVideo(id);
-                }
+                    refreshMediaTiles();
+                };
+                markHasVideo(id);
+                refreshMediaTiles();
             }
 
-            upsertUser(id, null);
-            // C0H: masofaviy ovoz darajasi (yashil bar) real vaqtda ishlashi uchun
-            // har bir yangi audio track'da analyserni qayta quramiz.
-            if (track.kind === 'audio' && !entry.remoteStream.getAudioTracks().includes(track)) {
-                entry.remoteStream.addTrack(track);
-            }
-            refreshAll();
             if (track.kind === 'audio') {
-                // ENG MUHIM: masofaviy ovozni eshitish uchun alohida <audio>
-                // elementga ulaymiz va `play()` qilamiz (video elementlar muted).
                 attachRemoteAudio(entry, track);
                 const user = users.get(id);
                 if (!user || !user.micMuted) startRemoteMeter(id, true);
             }
+
+            upsertUser(id, null);
+            refreshAll();
         };
 
         // Ulanish tiklash: `failed`/`disconnected` yoki `connecting` da uzoq
@@ -751,7 +754,6 @@
             entry.reconnectTimer = setTimeout(() => {
                 if (entry.closed) return;
                 if (pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
-                if (!entry.hasOfferStarted) return;
                 try { pc.restartIce(); } catch (error) { /* ignore */ }
                 const renew = () => {
                     if (entry.closed) return;
@@ -772,9 +774,6 @@
             else if (pc.connectionState === 'disconnected') recover(1500);
         };
 
-        // `connecting` juda uzoq davom etsa (masalan, faqat bitta tomon offer
-        // yuborgan) — 6 s dan keyin qayta urinamiz. `entry.reconnectTimer`
-        // `destroyPeer` da bekor qilinadi (xotira sizib chiqmasligi uchun).
         entry.reconnectTimer = setTimeout(() => {
             if (entry.closed) return;
             if (pc.connectionState === 'connecting' || pc.connectionState === 'new') recover(0);
@@ -819,8 +818,7 @@
         if (!entry) entry = newPeer(id);
         if (!entry) return null;
         if (localStream) addLocalTracks(entry);
-        if (startNegotiation && !entry.hasOfferStarted) {
-            entry.hasOfferStarted = true;
+        if (startNegotiation) {
             negotiate(entry).catch(() => {});
         }
         return entry;
@@ -841,34 +839,78 @@
     }
 
     function addLocalTracks(entry) {
-        if (!entry || !localStream) return;
+        if (!entry || !entry.pc || entry.closed) return;
         const pc = entry.pc;
-        if (localAudio) {
+
+        if (localAudio && localAudio.readyState === 'live') {
             const current = entry.senders.audio;
-            if (!current || current.track !== localAudio || current.track.readyState === 'ended') {
+            if (current && current.track && current.track !== localAudio) {
+                try {
+                    current.replaceTrack(localAudio);
+                } catch (e) {
+                    try { pc.removeTrack(current); } catch (err) {}
+                    entry.senders.audio = pc.addTrack(localAudio, localStream);
+                }
+            } else if (!current || !pc.getSenders().includes(current)) {
                 try {
                     const transceiver = ensureTransceiver(entry, 'audio');
-                    if (typeof transceiver.sender.replaceTrack === 'function') {
+                    if (transceiver.sender && typeof transceiver.sender.replaceTrack === 'function') {
                         transceiver.sender.replaceTrack(localAudio);
                         entry.senders.audio = transceiver.sender;
                     } else {
                         entry.senders.audio = pc.addTrack(localAudio, localStream);
                     }
-                    tuneAudioSender(entry.senders.audio);
-                } catch (error) { /* noop */ }
+                } catch (e) {
+                    try { entry.senders.audio = pc.addTrack(localAudio, localStream); } catch (err) {}
+                }
             }
+            if (entry.senders.audio) tuneAudioSender(entry.senders.audio);
         }
-        if (localVideo && !entry.senders.video && entry.senders.video !== false) {
-            try {
-                const transceiver = ensureTransceiver(entry, 'video');
-                if (typeof transceiver.sender.replaceTrack === 'function') {
-                    transceiver.sender.replaceTrack(localVideo);
-                    entry.senders.video = transceiver.sender;
-                } else {
+
+        if (localVideo && localVideo.readyState === 'live') {
+            const current = entry.senders.video;
+            if (current && current.track && current.track !== localVideo) {
+                try {
+                    current.replaceTrack(localVideo);
+                } catch (e) {
+                    try { pc.removeTrack(current); } catch (err) {}
                     entry.senders.video = pc.addTrack(localVideo, localStream);
                 }
-                tuneVideoSender(entry.senders.video, videoQuality);
-            } catch (error) { /* noop */ }
+            } else if (!current || !pc.getSenders().includes(current)) {
+                try {
+                    const transceiver = ensureTransceiver(entry, 'video');
+                    if (transceiver.sender && typeof transceiver.sender.replaceTrack === 'function') {
+                        transceiver.sender.replaceTrack(localVideo);
+                        entry.senders.video = transceiver.sender;
+                    } else {
+                        entry.senders.video = pc.addTrack(localVideo, localStream);
+                    }
+                } catch (e) {
+                    try { entry.senders.video = pc.addTrack(localVideo, localStream); } catch (err) {}
+                }
+            }
+            if (entry.senders.video) tuneVideoSender(entry.senders.video, videoQuality);
+        }
+
+        if (screenStream && screenOwnerId === me.id) {
+            const screenTrack = screenStream.getVideoTracks()[0];
+            if (screenTrack && screenTrack.readyState === 'live') {
+                const current = entry.senders.screen;
+                if (current && current.track && current.track !== screenTrack) {
+                    try { current.replaceTrack(screenTrack); } catch (e) {}
+                } else if (!current || !pc.getSenders().includes(current)) {
+                    try {
+                        const transceiver = pc.addTransceiver(screenTrack, {
+                            direction: 'sendonly',
+                            streams: [screenStream],
+                        });
+                        entry.senders.screen = transceiver.sender;
+                    } catch (e) {
+                        try { entry.senders.screen = pc.addTrack(screenTrack, screenStream); } catch (err) {}
+                    }
+                }
+                if (entry.senders.screen) tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
+            }
         }
     }
 
@@ -911,22 +953,24 @@
     }
 
     async function negotiate(entry) {
+        if (!entry || entry.closed) return;
         const pc = entry.pc;
-        if (entry.closed) return;
-        if (pc.signalingState !== 'stable' || negotiateBusy.has(entry.id)) return;
+        if (pc.signalingState !== 'stable' || entry.makingOffer || negotiateBusy.has(entry.id)) {
+            entry.pendingNegotiation = true;
+            return;
+        }
         negotiateBusy.add(entry.id);
+        entry.makingOffer = true;
         try {
-            entry.makingOffer = true;
-            // `max-bundle` siyosati bilan `setLocalDescription()` (implicit offer)
-            // Chromium'da "no BUNDLE group" xatosini beradi — shu sababli offer
-            // OCHIQ yaratiladi va keyin o'rnatiladi.
             const offer = await pc.createOffer();
+            if (pc.signalingState !== 'stable') return;
             await pc.setLocalDescription(offer);
-            // Bitrate cheklovlarini offer'dan keyin qo'llaymiz (encoding'lar shunda tayyor)
             if (entry.senders.video) tuneVideoSender(entry.senders.video, videoQuality);
             if (entry.senders.audio) tuneAudioSender(entry.senders.audio);
             if (entry.senders.screen) tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
             sendSignal('webrtc-offer', { target_user_id: entry.id, offer: pc.localDescription });
+        } catch (error) {
+            console.warn('[live-room] negotiate offer error', error);
         } finally {
             entry.makingOffer = false;
             negotiateBusy.delete(entry.id);
@@ -942,33 +986,40 @@
         const pc = entry.pc;
 
         if (msg.type === 'webrtc-offer' && msg.offer) {
-            entry.hasOfferStarted = true;
-            const collision = entry.makingOffer || pc.signalingState !== 'stable';
-            if (collision && !entry.polite) {
-                entry.ignoreOffer = true;
+            const offerCollision = entry.makingOffer || pc.signalingState !== 'stable';
+            entry.ignoreOffer = !entry.polite && offerCollision;
+            if (entry.ignoreOffer) {
+                console.warn('[live-room] offer collision ignored for impolite peer', id);
                 return;
             }
-            if (collision) {
-                await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+            try {
+                if (offerCollision) {
+                    await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+                }
+                await pc.setRemoteDescription(new RTCSessionDescription(msg.offer));
+                await flushCandidates(id);
+                if (!localStream) await startLocalMedia();
+                if (localStream) addLocalTracks(entry);
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                if (entry.senders.video) tuneVideoSender(entry.senders.video, videoQuality);
+                if (entry.senders.audio) tuneAudioSender(entry.senders.audio);
+                sendSignal('webrtc-answer', { target_user_id: id, answer: pc.localDescription });
+            } catch (error) {
+                console.error('[live-room] onOffer error', error);
             }
-            entry.ignoreOffer = false;
-            await pc.setRemoteDescription(new RTCSessionDescription(msg.offer));
-            await flushCandidates(id);
-            if (!localStream) await startLocalMedia();
-            if (localStream) addLocalTracks(entry);
-            // Implicit `setLocalDescription()` o'rniga answer OCHIQ yaratiladi —
-            // Chromium'ning ba'zi versiyalarida bundle/mid noto'g'ri beriladi.
-            await pc.setLocalDescription(await pc.createAnswer());
-            if (entry.senders.video) tuneVideoSender(entry.senders.video, videoQuality);
-            if (entry.senders.audio) tuneAudioSender(entry.senders.audio);
-            sendSignal('webrtc-answer', { target_user_id: id, answer: pc.localDescription });
             return;
         }
 
         if (msg.type === 'webrtc-answer' && msg.answer) {
-            if (pc.signalingState !== 'have-local-offer') return;
-            await pc.setRemoteDescription(new RTCSessionDescription(msg.answer));
-            await flushCandidates(id);
+            try {
+                if (pc.signalingState === 'have-local-offer') {
+                    await pc.setRemoteDescription(new RTCSessionDescription(msg.answer));
+                    await flushCandidates(id);
+                }
+            } catch (error) {
+                console.error('[live-room] onAnswer error', error);
+            }
             return;
         }
 
@@ -983,7 +1034,7 @@
             try {
                 await pc.addIceCandidate(candidate);
             } catch (error) {
-                if (!entry.ignoreOffer) console.warn('[live-room] ICE candidate ignored', error);
+                if (!entry.ignoreOffer) console.warn('[live-room] ICE candidate error', error);
             }
         }
     }
@@ -1322,8 +1373,7 @@
         refreshAll();
         peers.forEach((entry) => addLocalTracks(entry));
         peers.forEach((entry) => {
-            if (!entry.hasOfferStarted && pcHasTracks(entry)) {
-                entry.hasOfferStarted = true;
+            if (pcHasTracks(entry)) {
                 negotiate(entry).catch(() => {});
             }
         });
@@ -1382,12 +1432,57 @@
 
     async function toggleCamera() {
         camOn = !camOn;
-        if (camOn && !localVideo) {
-            try {
-                await startLocalMedia();
-            } catch (e) { /* ignore */ }
+        if (camOn) {
+            if (!localVideo || localVideo.readyState === 'ended') {
+                try {
+                    const videoConstraints = {
+                        facingMode: 'user',
+                        width: { ideal: videoQuality.width },
+                        height: { ideal: videoQuality.height },
+                        frameRate: { ideal: videoQuality.frameRate, max: videoQuality.frameRate + 6 },
+                    };
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        video: videoConstraints,
+                        audio: false,
+                    });
+                    const newVideo = stream.getVideoTracks()[0];
+                    if (newVideo) {
+                        applyTrackConstraints(stream);
+                        if (localStream) {
+                            localStream.getVideoTracks().forEach((t) => {
+                                try { localStream.removeTrack(t); t.stop(); } catch (e) {}
+                            });
+                            localStream.addTrack(newVideo);
+                        } else {
+                            localStream = stream;
+                        }
+                        localVideo = newVideo;
+                    }
+                } catch (e) {
+                    console.warn('[live-room] getUserMedia camera error', e);
+                    camOn = false;
+                    toast('Kamerani yoqib bo‘lmadi.', 'warn');
+                    updateCamButton();
+                    return;
+                }
+            }
+            if (localVideo) localVideo.enabled = true;
+            peers.forEach((entry) => {
+                if (entry.senders.video) {
+                    try { entry.senders.video.replaceTrack(localVideo); } catch (e) { addLocalTracks(entry); }
+                } else {
+                    addLocalTracks(entry);
+                }
+            });
+        } else {
+            if (localVideo) localVideo.enabled = false;
+            peers.forEach((entry) => {
+                if (entry.senders.video) {
+                    try { entry.senders.video.replaceTrack(null); } catch (e) {}
+                }
+            });
         }
-        if (localVideo) localVideo.enabled = camOn;
+
         const own = upsertUser(me.id, null);
         if (own) {
             own.noCam = !camOn;
@@ -1794,6 +1889,69 @@
     /* ------------------------------------------------------------------
        RENDER — video to'r (grid)
        ------------------------------------------------------------------ */
+    function updateTileVideoState(tile, video, placeholder, user, stream) {
+        const hasLiveVideoTrack = Boolean(stream) && !user.noCam && stream.getVideoTracks().some((t) => t.readyState === 'live');
+
+        if (hasLiveVideoTrack) {
+            if (video.srcObject !== stream) {
+                video.srcObject = stream;
+            }
+            const reveal = () => {
+                if (video.videoWidth > 0 && !user.noCam) {
+                    video.classList.remove('is-hidden');
+                    placeholder.hidden = true;
+                    placeholder.style.display = 'none';
+                    tile.classList.add('has-video');
+                }
+            };
+            video.onloadedmetadata = reveal;
+            video.onplaying = reveal;
+            video.play().then(() => {
+                if (video.videoWidth > 0) reveal();
+            }).catch(() => {});
+            if (video.videoWidth > 0 && video.readyState >= 2) reveal();
+        } else {
+            video.classList.add('is-hidden');
+            placeholder.hidden = false;
+            placeholder.style.removeProperty('display');
+            tile.classList.remove('has-video');
+        }
+    }
+
+    function updateTile(tile, user, options) {
+        options = options || {};
+        tile.className = 'tile'
+            + (isSelf(user.id) ? ' is-me' : '')
+            + (user.speaking ? ' is-speaking' : '')
+            + (user.micMuted ? ' is-muted' : '')
+            + (maximizedId === user.id ? ' is-maximized' : '')
+            + (user.hasVideo ? ' has-video' : '');
+        tile.dataset.userId = String(user.id);
+
+        const video = tile.querySelector('video');
+        const placeholder = tile.querySelector('.tile__placeholder');
+        const nameEl = tile.querySelector('.tile__name');
+        const micSlot = tile.querySelector('.tile__label .mic-badge');
+        const maxBtn = tile.querySelector('[data-maximize]');
+
+        if (nameEl) nameEl.textContent = options.short ? shortName(user.name) : user.name;
+        if (micSlot) {
+            micSlot.className = 'mic-badge' + (user.micMuted ? ' is-muted' : (user.speaking ? ' is-live' : ''));
+            micSlot.innerHTML = user.micMuted ? ICON.micOff : ICON.micOn;
+        }
+        if (maxBtn) {
+            maxBtn.title = maximizedId === user.id ? 'Kichraytirish' : 'Kattalashtirish';
+            maxBtn.innerHTML = maximizedId === user.id ? ICON.min : ICON.max;
+        }
+
+        const stream = streamFor(user.id);
+        if (video && placeholder) {
+            updateTileVideoState(tile, video, placeholder, user, stream);
+        }
+
+        paintMeter(user.id, user.micMuted ? 0 : (user.level || 0));
+    }
+
     function buildTile(user, options) {
         options = options || {};
         const tile = document.createElement('div');
@@ -1804,7 +1962,6 @@
             + (maximizedId === user.id ? ' is-maximized' : '');
         tile.dataset.userId = String(user.id);
 
-        const stream = streamFor(user.id);
         const video = document.createElement('video');
         video.autoplay = true;
         video.playsInline = true;
@@ -1842,29 +1999,8 @@
         toolbar.appendChild(maxBtn);
         tile.appendChild(toolbar);
 
-        // Video faqat HAQIQIY kadr kelgach ko'rsatiladi. Ilgari oqim ulangan
-        // zahoti `video` ochilardi: o'quvchi hali kamerani yoqmagan bo'lsa,
-        // ekranda faqat QORA to'rtburchak ko'rinardi.
-        const audioOnly = Boolean(stream) && stream.getVideoTracks().length === 0;
-        if (stream && !user.noCam && !audioOnly) {
-            video.srcObject = stream;
-            video.classList.add('is-hidden');
-            placeholder.hidden = false;
-
-            const reveal = () => {
-                if (!video.srcObject) return;
-                video.classList.remove('is-hidden');
-                placeholder.hidden = true;
-            };
-            video.addEventListener('playing', reveal, { once: true });
-            video.addEventListener('loadeddata', () => { if (video.videoWidth) reveal(); }, { once: true });
-            video.play().then(() => {
-                if (video.readyState >= 2 && video.videoWidth) reveal();
-            }).catch(() => { /* autoplay bloklandi — placeholder qoladi */ });
-        } else {
-            video.classList.add('is-hidden');
-            placeholder.hidden = false;
-        }
+        const stream = streamFor(user.id);
+        updateTileVideoState(tile, video, placeholder, user, stream);
 
         tile.addEventListener('dblclick', (event) => {
             if (event.target.closest('button')) return;
@@ -1884,7 +2020,6 @@
         if (!stage || count <= 1) return 1;
         const width = stage.clientWidth || 1;
         const height = stage.clientHeight || 1;
-        // Ustoz PiP ustida turgani uchun grid kengligi torayadi
         const pipWidth = stage.classList.contains('pip-open') && ui.pip && !ui.pip.hidden
             ? ui.pip.getBoundingClientRect().width + 20
             : 0;
@@ -1900,10 +2035,6 @@
 
     function renderGrid() {
         if (!ui.grid) return;
-        // Ustoz ekran uzatayotganda student kameralari asosiy sahnadan (grid'dan)
-        // BUTUNLAY yashiriladi — katta maydon faqat ustoz ekraniga tegishli.
-        // Ekran uzatish to'xtagach ro'yxat avtomatik tiklanadi (renderScreen /
-        // onScreenStop -> refreshAll), ya'ni kameralar qayta ko'rinadi.
         if (screenOwnerId !== null) {
             ui.grid.innerHTML = '';
             ui.grid.classList.remove('is-single', 'is-lone');
@@ -1915,23 +2046,34 @@
             ui.stage.classList.add('screen-mode');
             return;
         }
-        // Grid faqat o'quvchilar to'ri: ustoz alohida PiP oynachada turadi
+
+        ui.stage.classList.remove('screen-mode');
+
         const list = sortedUsers().filter((user) => !isHostUser(user.id));
-        const scrollTop = ui.grid.scrollTop;
-        ui.grid.innerHTML = '';
         ui.grid.classList.toggle('is-single', Boolean(maximizedId));
         ui.grid.classList.toggle('is-lone', list.length === 1);
         ui.grid.style.setProperty('--cols', String(computeColumns(list.length)));
 
-        list.forEach((user) => {
-            const tile = buildTile(user, { short: list.length > 4 });
-            if (maximizedId === user.id) tile.classList.add('is-maximized');
-            ui.grid.appendChild(tile);
+        const currentTileMap = new Map();
+        ui.grid.querySelectorAll('.tile[data-user-id]').forEach((tile) => {
+            currentTileMap.set(Number(tile.dataset.userId), tile);
         });
-        ui.grid.scrollTop = scrollTop;
+        const activeIds = new Set(list.map((u) => u.id));
 
-        // Kutish ekrani faqat qatnashchilar hali ko'rinmasa chiqadi.
-        // Ustoz uchun matn boshqacha: u hali hech kim yo'qligini bilsin.
+        currentTileMap.forEach((tile, uid) => {
+            if (!activeIds.has(uid)) tile.remove();
+        });
+
+        list.forEach((user) => {
+            let tile = currentTileMap.get(user.id);
+            if (tile) {
+                updateTile(tile, user, { short: list.length > 4 });
+            } else {
+                tile = buildTile(user, { short: list.length > 4 });
+                ui.grid.appendChild(tile);
+            }
+        });
+
         if (ui.hint) {
             ui.hint.style.removeProperty('display');
             ui.hint.hidden = screenOwnerId !== null || list.length > 0;
@@ -1953,17 +2095,31 @@
 
     function renderStrip() {
         if (!ui.stripList || !ui.strip) return;
-        // Ekran rejimida: ustoz strip'da ko'rsatilmaydi (u PiP'da), ekran egasi ham
         const list = sortedUsers().filter((user) => screenOwnerId === null || user.id !== screenOwnerId);
         ui.strip.hidden = screenOwnerId === null || list.length === 0;
-        ui.stripList.innerHTML = '';
+
+        const currentTileMap = new Map();
+        ui.stripList.querySelectorAll('.tile[data-user-id]').forEach((tile) => {
+            currentTileMap.set(Number(tile.dataset.userId), tile);
+        });
+        const activeIds = new Set(list.map((u) => u.id));
+
+        currentTileMap.forEach((tile, uid) => {
+            if (!activeIds.has(uid)) tile.remove();
+        });
+
         list.forEach((user) => {
-            const tile = buildTile(user, { short: true });
-            tile.addEventListener('click', (event) => {
-                if (event.target.closest('button')) return;
-                toggleMaximize(user.id);
-            });
-            ui.stripList.appendChild(tile);
+            let tile = currentTileMap.get(user.id);
+            if (tile) {
+                updateTile(tile, user, { short: true });
+            } else {
+                tile = buildTile(user, { short: true });
+                tile.addEventListener('click', (event) => {
+                    if (event.target.closest('button')) return;
+                    toggleMaximize(user.id);
+                });
+                ui.stripList.appendChild(tile);
+            }
         });
     }
 
@@ -1976,12 +2132,6 @@
     /* ------------------------------------------------------------------
        PiP — ustoz oynachasi
        ------------------------------------------------------------------ */
-    /*
-       Ustoz oynachasi (PiP):
-       • Ekran uzatilmasa  -> ustoz kamerasi burchakda, grid ustidagi ustki qatlamda
-       • Ekran uzatilsa    -> ustoz kamerasi chap yuqori burchakda qoladi
-       • Ustozning o'zida  -> o'z kamerasi PiP'da ko'rinmaydi (u grid'da)
-    */
     function renderPip() {
         if (!ui.pip) return;
 
@@ -2007,28 +2157,38 @@
         ui.pip.classList.toggle('is-maximized', maximizedId === host.id);
 
         const stream = streamFor(host.id);
-        const hasVideo = Boolean(stream) && stream.getVideoTracks().length > 0 && !host.noCam;
+        const hasVideo = Boolean(stream) && stream.getVideoTracks().some((t) => t.readyState === 'live') && !host.noCam;
         const muted = Boolean(host.micMuted);
 
         if (ui.pipVideo) {
             if (hasVideo) {
                 if (ui.pipVideo.srcObject !== stream) {
                     ui.pipVideo.srcObject = stream;
-                    ui.pipVideo.classList.add('is-hidden');
-                    const reveal = () => {
-                        if (!ui.pipVideo.srcObject) return;
-                        ui.pipVideo.classList.remove('is-hidden');
-                        if (ui.pipPlaceholder) ui.pipPlaceholder.hidden = true;
-                    };
-                    ui.pipVideo.addEventListener('playing', reveal, { once: true });
                 }
-                if (!ui.pipVideo.paused && ui.pipVideo.readyState >= 2) ui.pipVideo.classList.remove('is-hidden');
-                // O'z oynasida oynani ikki marta eshitmaslik uchun muted
+                const reveal = () => {
+                    if (ui.pipVideo.videoWidth > 0 && !host.noCam) {
+                        ui.pipVideo.classList.remove('is-hidden');
+                        if (ui.pipPlaceholder) {
+                            ui.pipPlaceholder.hidden = true;
+                            ui.pipPlaceholder.style.display = 'none';
+                        }
+                        if (ui.pip) ui.pip.classList.add('has-video');
+                    }
+                };
+                ui.pipVideo.onloadedmetadata = reveal;
+                ui.pipVideo.onplaying = reveal;
                 ui.pipVideo.muted = true;
-                ui.pipVideo.play().catch(() => {});
+                ui.pipVideo.play().then(() => {
+                    if (ui.pipVideo.videoWidth > 0) reveal();
+                }).catch(() => {});
+                if (ui.pipVideo.videoWidth > 0 && ui.pipVideo.readyState >= 2) reveal();
             } else {
                 ui.pipVideo.classList.add('is-hidden');
-                if (ui.pipVideo.srcObject) ui.pipVideo.srcObject = null;
+                if (ui.pipPlaceholder) {
+                    ui.pipPlaceholder.hidden = false;
+                    ui.pipPlaceholder.style.removeProperty('display');
+                }
+                if (ui.pip) ui.pip.classList.remove('has-video');
             }
         }
 
@@ -2041,10 +2201,6 @@
                 ui.pipPhoto.hidden = true;
             }
         }
-        // Placeholder faqat video HAQIQATAN ko'rinib turganda yashiriladi,
-        // aks holda PiP ichi qora oyna bo'lib qoladi.
-        const videoVisible = Boolean(ui.pipVideo) && !ui.pipVideo.classList.contains('is-hidden');
-        if (ui.pipPlaceholder) ui.pipPlaceholder.hidden = videoVisible || hasPhoto;
 
         paintMeter(host.id, muted ? 0 : (host.level || 0));
     }
@@ -2057,12 +2213,8 @@
         return peers.get(screenOwnerId) || null;
     }
 
-    // Masofaviy ekran track'i kelganda katta sahnani yangilaymiz
     function attachRemoteScreen(entry, track) {
-        if (entry.remoteScreenTrack === track) {
-            renderScreen();
-            return;
-        }
+        if (!track || track.readyState === 'ended') return;
         entry.remoteScreenTrack = track;
         track.onmute = renderScreen;
         track.onunmute = renderScreen;
@@ -2070,28 +2222,28 @@
             if (entry.remoteScreenTrack === track) entry.remoteScreenTrack = null;
             renderScreen();
         };
-        // Track un-mute bo'lishi (kadrlar kela boshlashi) uchun bir necha
-        // marta yangilaymiz — aks holda "Ekran yuklanmoqda…" qotib qoladi.
-        [0, 400, 1200].forEach((delay) => setTimeout(renderScreen, delay));
+        renderScreen();
+        [200, 600, 1500].forEach((delay) => setTimeout(renderScreen, delay));
     }
 
     function renderScreen() {
         if (!ui.stage) return;
         const active = screenOwnerId !== null || Boolean(screenStream);
-        if (ui.stage.classList.contains('screen-mode') !== active) {
-            ui.stage.classList.toggle('screen-mode', active);
-            // Rejim almashganda ustoz PiP joylashuvi va qora fon qayta chiziladi
-            requestAnimationFrame(() => renderPip());
-        }
+        ui.stage.classList.toggle('screen-mode', active);
 
         if (ui.screenChip) ui.screenChip.hidden = !active;
-        if (ui.shareBtn) ui.shareBtn.hidden = !isTeacher;
+        if (ui.shareBtn) ui.shareBtn.hidden = false;
         if (active && ui.screenChipText) {
             const owner = users.get(screenOwnerId);
             ui.screenChipText.textContent = owner
                 ? (owner.name + ' ekrani')
                 : 'Ekran uzatilmoqda';
         }
+
+        if (ui.shareText) {
+            ui.shareText.textContent = screenStream ? 'Uzatishni to‘xtatish' : 'Ekranni uzatish';
+        }
+        if (ui.shareBtn) ui.shareBtn.classList.toggle('ctrl-btn--muted', Boolean(screenStream));
 
         if (!active) {
             if (ui.screenVideo && ui.screenVideo.srcObject) {
@@ -2105,9 +2257,8 @@
             if (ui.hint) {
                 ui.hint.style.removeProperty('display');
             }
-            if (ui.shareText) ui.shareText.textContent = 'Ekranni uzatish';
-            if (ui.shareBtn) ui.shareBtn.classList.remove('ctrl-btn--muted');
             renderGrid();
+            renderPip();
             return;
         }
 
@@ -2124,38 +2275,35 @@
         if (screenOwnerId === me.id && screenStream) {
             stream = screenStream;
         } else {
-            // Ekran uzatuvchining ekran track'i. Track hali kelmagan bo'lsa
-            // (renegotiation davom etmoqda) — FALLBACK QILMAYMIZ: ustozning
-            // kamerasi butun ekranga (qora katta oyna) cho'zilib ketmasin.
             const entry = remoteScreenEntry();
             if (entry && entry.remoteScreenTrack && entry.remoteScreenTrack.readyState !== 'ended') {
                 stream = new MediaStream([entry.remoteScreenTrack]);
             }
         }
 
-        if (ui.screenVideo && stream) {
-            if (ui.screenVideo.srcObject !== stream) ui.screenVideo.srcObject = stream;
-            // Rejim almashganda element qayta ko'rinsa, ba'zi brauzerlar
-            // oxirgi kadrni ko'rsatmaydi — oqimni qayta ishga tushiramiz.
-            if (ui.screenVideo.paused) ui.screenVideo.play().catch(() => {});
-        } else if (ui.screenVideo && ui.screenVideo.srcObject) {
-            ui.screenVideo.srcObject = null;
+        if (ui.screenVideo) {
+            if (stream) {
+                if (ui.screenVideo.srcObject !== stream) {
+                    ui.screenVideo.srcObject = stream;
+                }
+                if (ui.screenVideo.paused) {
+                    ui.screenVideo.play().catch(() => {});
+                }
+            } else {
+                ui.screenVideo.srcObject = null;
+            }
         }
+
         if (ui.screenEmpty) {
             ui.screenEmpty.hidden = Boolean(stream);
             ui.screenEmpty.textContent = stream ? '' : 'Ekran yuklanmoqda…';
         }
 
-        if (isTeacher && ui.shareText) {
-            ui.shareText.textContent = screenStream ? 'Uzatishni to‘xtatish' : 'Ekranni uzatish';
-        }
-        if (ui.shareBtn) ui.shareBtn.classList.toggle('ctrl-btn--muted', Boolean(screenStream));
         renderStrip();
         renderPip();
     }
 
     async function toggleShareScreen() {
-        if (!isTeacher) return;
         if (screenStream) {
             stopShareScreen();
             return;
@@ -2167,9 +2315,6 @@
 
         let display;
         try {
-            // Yuklama rejimi: ekran uzatish ham past fps + o'rtacha o'lcham bilan.
-            // 1080p @ 30-60fps o'rniga ~15 fps va 1280x720 gacha cheklov —
-            // o'quvchilar trafigi va ustoz CPU'si sezilarli kamayadi.
             display = await navigator.mediaDevices.getDisplayMedia({
                 video: {
                     frameRate: { ideal: QUALITY.screenFrameRate, max: QUALITY.screenFrameRate + 5 },
@@ -2186,59 +2331,30 @@
         const track = display.getVideoTracks()[0];
         if (!track) return;
 
-        // Kodlash yuklamasini kamaytirish: past FPS va o'lchamni track'da
-        // majburan qo'llaymiz (brauzer so'ralgan qiymatdan kattasini yubormasin).
-        if (typeof track.applyConstraints === 'function') {
-            try {
-                const result = track.applyConstraints({
-                    frameRate: { ideal: QUALITY.screenFrameRate, max: QUALITY.screenFrameRate + 5 },
-                    width: { max: 1280 },
-                    height: { max: 720 },
-                });
-                if (result && typeof result.catch === 'function') result.catch(() => {});
-            } catch (error) { /* eski brauzerlar */ }
-        }
-
         screenStream = display;
         screenOwnerId = me.id;
         track.onended = () => { stopShareScreen(); };
 
-        // Ekran trackini alohida "screen" transceiver sifatida qo'shamiz.
-        // `addTrack` o'rniga aniq transceiver ishlatamiz: shunda `mid` darhol
-        // belgilanadi va `max-bundle`/renegotiation xatosi bo'lmaydi.
         peers.forEach((entry) => {
             if (entry.senders.screen) {
-                try { entry.senders.screen.replaceTrack(track); } catch (error) { /* noop */ }
-                tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
-                return;
-            }
-            try {
-                const transceiver = entry.pc.addTransceiver(track, {
-                    direction: 'sendonly',
-                    streams: [display],
-                });
-                entry.senders.screen = transceiver.sender;
-                tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
-                // Yangi track — yangi offer kerak. Renegotiation faqat eski
-                // muzokara tugagach boshlanadi (aks holda pc `have-local-offer`
-                // holatida qolib, ulanish `new` ga qaytadi).
-                if (entry.hasOfferStarted) {
-                    const startWhenStable = () => {
-                        if (entry.closed) return;
-                        if (entry.pc.signalingState === 'stable') {
-                            negotiate(entry).catch(() => {});
-                        } else {
-                            setTimeout(startWhenStable, 150);
-                        }
-                    };
-                    setTimeout(startWhenStable, 0);
+                try {
+                    entry.senders.screen.replaceTrack(track);
+                    tuneSender(entry.senders.screen, QUALITY.screenMaxBitrate, 'maintain-resolution');
+                } catch (error) {
+                    addLocalTracks(entry);
                 }
-            } catch (error) { /* noop */ }
+            } else {
+                addLocalTracks(entry);
+            }
         });
 
-        sendSignal('screen-share-start', { screen_owner_id: me.id });
+        sendSignal('screen-share-start', {
+            screen_owner_id: me.id,
+            stream_id: display.id,
+            track_id: track.id,
+        });
         refreshAll();
-        addChat('Tizim', 'Ekran uzatish boshlandi.', 'system');
+        addChat('Tizim', (isTeacher ? 'Ustoz' : me.name) + ' ekran uzatishni boshladi.', 'system');
     }
 
     function stopShareScreen() {
@@ -2250,50 +2366,47 @@
 
         peers.forEach((entry) => {
             if (entry.senders.screen) {
-                try { entry.pc.removeTrack(entry.senders.screen); } catch (error) { /* noop */ }
-                entry.senders.screen = null;
+                try {
+                    entry.senders.screen.replaceTrack(null);
+                } catch (error) { /* noop */ }
             }
         });
         screenStream.getTracks().forEach((track) => {
             track.onended = null;
-            track.stop();
+            try { track.stop(); } catch (e) {}
         });
         screenStream = null;
         screenOwnerId = null;
 
         sendSignal('screen-share-stop', { screen_owner_id: me.id });
-        // Qayta renegotiation: ekran track'i olib tashlangach ulanish barqaror bo'lsin
-        peers.forEach((entry) => {
-            if (!entry.hasOfferStarted) return;
-            const startWhenStable = () => {
-                if (entry.closed) return;
-                if (entry.pc.signalingState === 'stable') {
-                    negotiate(entry).catch(() => {});
-                } else {
-                    setTimeout(startWhenStable, 150);
-                }
-            };
-            setTimeout(startWhenStable, 0);
-        });
         refreshAll();
         addChat('Tizim', 'Ekran uzatish to‘xtatildi.', 'system');
     }
 
     function onScreenStart(msg) {
         screenOwnerId = Number(msg.screen_owner_id || msg.sender_id);
+        const entry = peers.get(screenOwnerId);
+        if (entry) {
+            if (msg.stream_id) entry.screenStreamId = msg.stream_id;
+            if (msg.track_id) entry.screenTrackId = msg.track_id;
+        }
         if (msg.message) addChat('Tizim', msg.message, 'system');
         refreshAll();
-        // Ekran track'i kelishi bir necha soniya olishi mumkin — shu vaqt
-        // "Ekran yuklanmoqda…" o'rniga ustoz kamerasi to'liq ekranga
-        // cho'zilib qolmasligi uchun render'ni keyin yana chaqiramiz.
-        [800, 2000, 4000].forEach((delay) => setTimeout(renderScreen, delay));
+        [400, 1000, 2500].forEach((delay) => setTimeout(renderScreen, delay));
     }
 
     function onScreenStop(msg) {
         const owner = Number(msg.screen_owner_id || msg.sender_id);
         if (screenOwnerId === null || owner === screenOwnerId) {
+            const entry = peers.get(screenOwnerId);
+            if (entry) {
+                entry.remoteScreenTrack = null;
+                entry.screenStreamId = null;
+                entry.screenTrackId = null;
+            }
             screenOwnerId = null;
         }
+        if (ui.screenVideo) ui.screenVideo.srcObject = null;
         if (msg.message) addChat('Tizim', msg.message, 'system');
         refreshAll();
     }
@@ -2515,7 +2628,7 @@
         switch (key) {
             case 'm': event.preventDefault(); toggleMic(); break;
             case 'c': event.preventDefault(); toggleCamera(); break;
-            case 'e': event.preventDefault(); if (isTeacher) toggleShareScreen(); break;
+            case 'e': event.preventDefault(); toggleShareScreen(); break;
             case 'b': event.preventDefault(); if (ui.toggleBoardBtn) ui.toggleBoardBtn.click(); break;
             case 'q': event.preventDefault(); if (ui.leaveBtn) ui.leaveBtn.click(); break;
             case 'h': event.preventDefault(); if (ui.raiseHandBtn) ui.raiseHandBtn.click(); break;
@@ -2683,9 +2796,20 @@
                     console.warn('[live-room] fullscreen', error);
                     toast('To\'liq ekran qo\'llanilmadi.', 'warn');
                 }
-                setTimeout(() => { renderGrid(); renderStrip(); }, 250);
+                setTimeout(() => { refreshAll(); }, 250);
             });
         }
+
+        const onFsChange = () => {
+            const isFull = !!(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement);
+            if (ui.app) ui.app.classList.toggle('is-fullscreen', isFull);
+            if (ui.stage) ui.stage.classList.toggle('is-fullscreen', isFull);
+            refreshAll();
+        };
+        document.addEventListener('fullscreenchange', onFsChange);
+        document.addEventListener('webkitfullscreenchange', onFsChange);
+        document.addEventListener('mozfullscreenchange', onFsChange);
+        document.addEventListener('MSFullscreenChange', onFsChange);
 
         if (ui.copyBtn) {
             ui.copyBtn.addEventListener('click', async () => {
@@ -2887,8 +3011,8 @@
         own.micMuted = !micOn || mutedByHost;
         if (teacherId && teacherId !== me.id) upsertUser(teacherId, { name: CFG.teacherName, role: 'teacher' });
 
+        if (ui.shareBtn) ui.shareBtn.hidden = false;
         if (isTeacher) {
-            if (ui.shareBtn) ui.shareBtn.hidden = false;
             if (ui.muteAllBtn) ui.muteAllBtn.hidden = false;
             if (ui.badgeText) ui.badgeText.textContent = 'Jonli';
             if (ui.hintText) {

@@ -424,8 +424,67 @@
         .stage-hint[hidden],
         .stage__screen[hidden],
         .stage__board[hidden],
-        .stage-chip[hidden] {
+        .stage-chip[hidden],
+        .tile__placeholder[hidden],
+        .pip .tile__placeholder[hidden],
+        #pipPlaceholder[hidden],
+        .stage__screen-empty[hidden],
+        .tile.has-video .tile__placeholder,
+        .pip.has-video .tile__placeholder,
+        .pip.has-video #pipPlaceholder {
             display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+        .tile video {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            background: #0c1017;
+            display: block;
+        }
+        .tile video.is-hidden { display: none !important; visibility: hidden !important; }
+
+        /* Ekran uzatish va to'liq ekranda blur/xiralik butunlay o'chiriladi */
+        .stage.screen-mode,
+        .stage.screen-mode .stage__screen,
+        .stage.has-video,
+        .stage:fullscreen,
+        .room-app:fullscreen .stage {
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+        }
+
+        /* To'liq ekran (Fullscreen) moslashuvi */
+        :fullscreen, ::backdrop {
+            background-color: #05070c;
+        }
+        .room-app:fullscreen {
+            padding: 0 !important;
+            padding-bottom: 74px !important;
+            height: 100vh !important;
+            width: 100vw !important;
+            background: #05070c !important;
+        }
+        .stage:fullscreen {
+            border-radius: 0 !important;
+            border: none !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+        }
+        .stage:fullscreen .stage__screen video,
+        .room-app:fullscreen .stage__screen video {
+            width: 100%;
+            height: 100%;
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            filter: none !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
         }
         .stage__screen video {
             width: 100%; height: 100%;
@@ -433,6 +492,7 @@
             object-fit: contain;
             background: #05070c;
             display: block;
+            filter: none !important;
         }
         .stage__screen-empty {
             position: absolute; inset: 0;
@@ -1473,8 +1533,8 @@
     <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
     <script id="liveRoomConfig" type="application/json">{{ live_room_config|safe }}</script>
-    <script src="{% static 'live_room.js' %}?v=25"></script>
-    <script src="{% static 'live_room_board.js' %}?v=25"></script>
+    <script src="{% static 'live_room.js' %}?v=26"></script>
+    <script src="{% static 'live_room_board.js' %}?v=26"></script>
 </body>
 
 </html>

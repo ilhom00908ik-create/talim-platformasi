@@ -425,7 +425,7 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             'teacher_id': self.lesson.teacher_id,
             'room': self.room_group_name,
             'can_control_mic': self.is_teacher,
-            'can_share_screen': self.is_teacher,
+            'can_share_screen': True,
             'mic_muted_by_host': bool(self.is_teacher is False and state.get('muted_all')),
             'screen_owner_id': state.get('screen_owner_id'),
             'participants': await self.participants_list(state),
@@ -658,6 +658,8 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
                 'role': self.user_role,
                 'screen_owner_id': self.user_id,
                 'screen_share_active': True,
+                'stream_id': data.get('stream_id'),
+                'track_id': data.get('track_id'),
                 'message': f'{self.user_name} ekran uzatishni boshladi.',
             }, exclude_sender=True)
             return
