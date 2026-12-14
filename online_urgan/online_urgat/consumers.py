@@ -59,6 +59,12 @@ ROSTER_KEYS = {'mic_muted', 'no_cam', 'speaking'}
 MAX_PARTICIPANTS = 28
 MAX_CHAT_ITEMS = 50
 
+# Interaktiv doska — xabar hajmi chegarasi (DoS himoyasi).
+# Bitta `whiteboard-draw` paketida odatda bir necha nuqta ketadi; 40 tadan
+# ko'proq nuqta e'tiborsiz qoldiriladi.
+MAX_WHITEBOARD_POINTS_PER_MESSAGE = 40
+WHITEBOARD_TOOLS = {'pen', 'marker', 'eraser', 'text'}
+
 # Har qanday qatnashchi yubora oladigan signallar
 CLIENT_MESSAGE_TYPES = {
     'join',
@@ -804,21 +810,85 @@ class LiveLessonConsumer(AsyncWebsocketConsumer):
             'role': self.user_role,
         }
         if message_type == 'whiteboard-draw':
-            stroke = data.get('stroke') or {}
-            payload['stroke'] = {
-                'id': stroke.get('id') or uuid.uuid4().hex,
-                'tool': stroke.get('tool', 'pen'),
-                'color': stroke.get('color', '#22d3ee'),
-                'thickness': stroke.get('thickness', 4),
-                'points': stroke.get('points', []),
-                'text': stroke.get('text'),
-                'partial': bool(stroke.get('partial')),
-                'end': bool(stroke.get('end')),
-            }
+            stroke = data.get('stroke')
+            if not isinstance(stroke, dict):
+                return
+            payload['stroke'] = self._sanitize_stroke(stroke)
+            if payload['stroke'] is None:
+                return
+        elif message_type == 'whiteboard-clear':
+            # Tozalash faqat haqiqiy, faol qatnashchidan keladi.
+            payload['scope'] = 'board'
         elif message_type == 'raise_hand':
             payload['raised'] = bool(data.get('raised'))
 
         await self.broadcast(payload, exclude_sender=True)
+
+    @staticmethod
+    def _whitenumber(value):
+        """Faqat son (float/int) qabul qiladi; aks holda `None`."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        if value != value or value in (float('inf'), float('-inf')):  # NaN / inf
+            return None
+        return value
+
+    @classmethod
+    def _sanitize_stroke(cls, stroke):
+        """Doska chizig'ini tozalaydi. Noto'g'ri ma'lumot bo'lsa `None`."""
+        stroke_id = stroke.get('id')
+        stroke_id = str(stroke_id)[:64] if stroke_id else uuid.uuid4().hex
+
+        tool = stroke.get('tool')
+        if tool not in WHITEBOARD_TOOLS:
+            tool = 'pen'
+
+        color = stroke.get('color')
+        color = str(color)[:16] if color else '#22d3ee'
+
+        thickness = cls._whitenumber(stroke.get('thickness')) or 4.0
+        thickness = max(1.0, min(40.0, thickness))
+
+        points = []
+        raw_points = stroke.get('points')
+        if isinstance(raw_points, list):
+            for raw in raw_points[:MAX_WHITEBOARD_POINTS_PER_MESSAGE]:
+                if not isinstance(raw, (list, tuple, dict)):
+                    continue
+                if isinstance(raw, dict):
+                    x, y = raw.get('x'), raw.get('y')
+                else:
+                    x = raw[0] if len(raw) > 0 else None
+                    y = raw[1] if len(raw) > 1 else None
+                x = cls._whitenumber(x)
+                y = cls._whitenumber(y)
+                if x is None or y is None:
+                    continue
+                # 0..1 normalangan koordinatalar (1.5 chegarasi — canvas
+                # chetidan chiqqan nuqtalar uchun)
+                points.append([round(max(-0.5, min(1.5, x)), 5),
+                               round(max(-0.5, min(1.5, y)), 5)])
+
+        text = stroke.get('text')
+        text = str(text)[:500] if text else None
+
+        payload = {
+            'id': stroke_id,
+            'tool': tool,
+            'color': color,
+            'thickness': thickness,
+            'points': points,
+            'text': text if tool == 'text' else None,
+            'partial': bool(stroke.get('partial')),
+            'end': bool(stroke.get('end')),
+        }
+
+        # Bo'sh chiziq ham kerak emas (nuqtasiz va matnsiz). End-only paket
+        # ham qabul qilinadi: oldingi partial paketlar nuqtalarni yuborgan.
+        if not payload['points'] and not (tool == 'text' and payload['text']) and not payload['end']:
+            return None
+        return payload
 
     async def _heartbeat_loop(self):
         """Har 5 soniyada ping yuboradi; 15 soniya pong yo'q bo'lsa kanalni yopadi."""

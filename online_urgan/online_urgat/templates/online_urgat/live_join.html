@@ -606,6 +606,7 @@
             z-index: 25;
             display: flex;
             flex-direction: column;
+            min-height: 0;                        /* canvas flex ichida qisqarsin */
             background: #10141d;
         }
         .stage__board[hidden] { display: none !important; }
@@ -613,20 +614,42 @@
             display: flex !important;
             z-index: 25 !important;
         }
+        /* Doska rejimida video grid, kutish (hint) va ekran qatlami doskani
+           yopib qo'ymasin (inline `display` bo'lsa ham !important ustun). */
         .stage.board-mode .stage-hint,
         .stage.board-mode .stage__dock,
-        .stage.board-mode .stage__screen {
+        .stage.board-mode .stage__screen,
+        .stage.board-mode .stage__strip,
+        .stage.board-mode .stage__topbar {
             display: none !important;
         }
         .stage.board-mode .pip {
             z-index: 30 !important;
         }
-        #whiteboard { flex: 1; width: 100%; height: 100%; cursor: crosshair; touch-action: none; display: block; }
+        #whiteboard {
+            flex: 1 1 auto;
+            width: 100%;
+            height: 100%;
+            min-height: 0;
+            max-height: 100%;
+            display: block;
+            cursor: crosshair;
+            touch-action: none;                   /* telefon: sahifa siljimasin */
+            -ms-touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+            background: #10141d;
+        }
         .board-toolbar {
             display: flex;
             align-items: center;
+            flex-wrap: wrap;                      /* telefonda asboblar sig'sin */
             gap: 8px;
+            flex-shrink: 0;
             padding: 8px 12px;
+            position: relative;
+            z-index: 2;
             background: rgba(15, 20, 29, 0.9);
             border-bottom: 1px solid rgba(255, 255, 255, 0.08);
             backdrop-filter: blur(14px);
@@ -666,8 +689,14 @@
             transform: translate(-50%, -50%);
             text-align: center;
             pointer-events: none;
+            user-select: none;
             max-width: 420px;
+            padding: 0 16px;
+            z-index: 1;                           /* canvas ustida emas — faqat ko'rsatma */
+            opacity: 0.85;
+            transition: opacity .2s;
         }
+        .board-empty[aria-hidden="true"] { display: none !important; }
         .board-empty__icon { font-size: 40px; margin-bottom: 10px; }
         .board-empty h3 { margin: 0 0 8px; font-size: 18px; color: #f8fafc; }
         .board-empty p { margin: 0; font-size: 13px; line-height: 1.6; color: #94a3b8; }
@@ -1345,28 +1374,29 @@
                             <button type="button" class="board-btn board-btn--active" data-tool="pen" title="Qalam">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
                                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M12 19l7-7 3 3-7 7-5-7z" />
-                                    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18z" />
+                                    <path d="M12 20h9" />
+                                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
                                 </svg>
                             </button>
                             <button type="button" class="board-btn" data-tool="marker" title="Marker">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
                                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M12 19l7-7 3 3-7 7-5-7z" />
-                                    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18z" />
+                                    <path d="M12 20h9" />
+                                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" fill="currentColor" fill-opacity="0.35" />
                                 </svg>
                             </button>
                             <button type="button" class="board-btn" data-tool="eraser" title="O'chirgich">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
                                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2h-5a2 2 0 0 0-2 2v-2a2 2 0 0 0-2-2z" />
+                                    <path d="M20 20H8l-5-5a1.6 1.6 0 0 1 0-2.3l8.7-8.7a1.6 1.6 0 0 1 2.3 0l4.9 4.9a1.6 1.6 0 0 1 0 2.3L11 19" />
                                 </svg>
                             </button>
                             <button type="button" class="board-btn" data-tool="text" title="Matn">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
                                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v2h6l-4-4z" />
-                                    <path d="M11 13v2" />
+                                    <path d="M4 6V4h16v2" />
+                                    <path d="M12 4v16" />
+                                    <path d="M8 20h8" />
                                 </svg>
                             </button>
                             <div class="board-sep"></div>
@@ -1464,7 +1494,7 @@
                         </p>
                         {# Ustoz yolg'iz bo'lganda — o'quvchilarni chaqirish uchun havola #}
                         <button id="stageShareBtn" type="button" class="stage-hint__share" hidden>
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            <svg viewBox="0 0 24  24" fill="none" stroke="currentColor" stroke-width="2"
                                 stroke-linecap="round" stroke-linejoin="round">
                                 <rect x="9" y="9" width="13" height="13" rx="2"></rect>
                                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
@@ -1606,8 +1636,8 @@
     <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
     <script id="liveRoomConfig" type="application/json">{{ live_room_config|safe }}</script>
-    <script src="{% static 'live_room.js' %}?v=27"></script>
-    <script src="{% static 'live_room_board.js' %}?v=27"></script>
+    <script src="{% static 'live_room.js' %}?v=32"></script>
+    <script src="{% static 'live_room_board.js' %}?v=32"></script>
 </body>
 
 </html>

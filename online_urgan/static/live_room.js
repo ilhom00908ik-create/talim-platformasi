@@ -297,9 +297,16 @@
     }
 
     function wsSend(payload) {
-        if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-        socket.send(JSON.stringify(payload));
-        return true;
+        try {
+            if (!socket || typeof socket.readyState !== 'number') return false;
+            if (socket.readyState !== WebSocket.OPEN) return false;
+            if (!payload || typeof payload !== 'object') return false;
+            socket.send(JSON.stringify(payload));
+            return true;
+        } catch (error) {
+            console.warn('[live-room] ws send failed', error);
+            return false;
+        }
     }
     // Interaktiv doska va boshqa modullarga WS yuboruvchi funksiya ochiq versiyasi.
     window.__liveRoomWsSend = wsSend;
@@ -1670,8 +1677,7 @@
             let lastSpeaking = false;
 
             // MUHIM: avval `requestAnimationFrame` bilan har kadrda (~60 fps)
-            // o'lchanardi — bu telefonda CPU'ni behuda yoqib, qotishlar keltirib
-            // chiqarardi. Endi `setInterval` (mobil: 200 ms, desktop: 120 ms) va
+            // o'lchanardi — bu telefonda CPU'ni behuda yoqib, qotishlar keltirib chiqarardi. Endi `setInterval` (mobil: 200 ms, desktop: 120 ms) va
             // UI faqat qiymat sezilarli o'zgarganda (>= LEVEL_STEP) yangilanadi.
             const tick = () => {
                 if (meters.get(userId) !== entry) return;
@@ -2054,11 +2060,13 @@
                 ui.hint.hidden = true;
                 ui.hint.style.setProperty('display', 'none', 'important');
             }
-            ui.stage.classList.add('screen-mode');
+            // Doska ochiq bo'lsa ekran rejimi klassini qaytarmaymiz — aks holda
+            // u CSS'da doskani yashirib qo'yadi.
+            setScreenMode(true);
             return;
         }
 
-        ui.stage.classList.remove('screen-mode');
+        setScreenMode(false);
 
         // Barcha qatnashchilar (ustoz va o'quvchilar) ekran uzatilmagan paytda GRID da ko'rinadi!
         const list = sortedUsers();
@@ -2107,8 +2115,33 @@
                         : 'Dars boshlanishini kuting. Ustoz darsga kirgach, qatnashchilar shu yerda chiqadi.');
             }
         }
-        ui.stage.classList.toggle('screen-mode', screenOwnerId !== null);
+        setScreenMode(screenOwnerId !== null);
     }
+
+    /* Ekran rejimi klassini boshqarish.
+       Interaktiv doska (board-mode) faqat JS klasslashiga bog'liq bo'lsa,
+       grid/hint yangilanishi uni bekor qilib "doska ochilmaydi" muammosini
+       keltirib chiqarardi. Doska ochiq bo'lganda ko'rinishni saqlaymiz —
+       doska yopilganda `__liveRoomRefreshStage` orqali qayta qo'llanadi. */
+    function setScreenMode(active) {
+        if (!ui.stage) return;
+        ui.stage.classList.toggle('screen-mode', !!active);
+        if (active && ui.hint && ui.stage.classList.contains('board-mode')) {
+            ui.hint.hidden = true;
+            ui.hint.style.setProperty('display', 'none', 'important');
+        }
+    }
+
+    // Board moduli doska yopilganda sahna ko'rinishini tiklash uchun chaqiradi
+    window.__liveRoomRefreshStage = function () {
+        try { refreshMediaTiles(); } catch (error) { /* noop */ }
+        try { renderScreen(); } catch (error) { /* noop */ }
+    };
+
+    // Board ochiq / yopiq ekanini boshqa modullar ham bilishi uchun
+    window.__liveRoomBoardActive = function () {
+        return Boolean(ui.stage && ui.stage.classList.contains('board-mode'));
+    };
 
     function renderStrip() {
         if (!ui.stripList || !ui.strip) return;
@@ -2248,7 +2281,11 @@
     function renderScreen() {
         if (!ui.stage) return;
         const active = screenOwnerId !== null || Boolean(screenStream);
-        ui.stage.classList.toggle('screen-mode', active);
+        setScreenMode(active);
+
+        // Doska ochiq bo'lsa ekran video qatlami CSS orqali yashirilgan —
+        // unga stream bog'lashni keyinga qoldiramiz (keraksiz `play()` va
+        // qora oyna oldini oladi).
 
         if (ui.screenChip) ui.screenChip.hidden = !active;
         if (ui.shareBtn) ui.shareBtn.hidden = false;
@@ -2263,6 +2300,10 @@
             ui.shareText.textContent = screenStream ? 'Uzatishni to‘xtatish' : 'Ekranni uzatish';
         }
         if (ui.shareBtn) ui.shareBtn.classList.toggle('ctrl-btn--muted', Boolean(screenStream));
+
+        if (active && window.__liveRoomBoardActive && window.__liveRoomBoardActive()) {
+            return;
+        }
 
         if (!active) {
             if (ui.screenVideo && ui.screenVideo.srcObject) {
@@ -2766,11 +2807,21 @@
         });
 
         if (ui.toggleBoardBtn) {
+            // MUHIM: `live_room_board.js` ham shu tugmaga o'z handler'ini
+            // qo'shadi. Ikkala handler ham ishlasa, ular bir-birini bekor
+            // qilib, doska ochilmasdi (double toggle). Shuning uchun doska
+            // moduli yuklangan bo'lsa — tugma to'liq unga tegishli.
             ui.toggleBoardBtn.addEventListener('click', () => {
-                if (typeof window.__toggleWhiteboard === 'function') {
-                    const bl = document.getElementById('boardLayer');
-                    const willOpen = !bl || bl.hidden || bl.style.display === 'none';
-                    window.__toggleWhiteboard(willOpen);
+                if (window.__whiteboardOwnsButton) return;
+                try {
+                    if (typeof window.__toggleWhiteboard === 'function') {
+                        window.__toggleWhiteboard();
+                    } else {
+                        toast('Interaktiv doska yuklanmadi. Sahifani yangilang.', 'warn');
+                    }
+                } catch (error) {
+                    console.warn('[live-room] board toggle', error);
+                    toast('Doskani ochib bo‘lmadi.', 'error');
                 }
             });
         }
